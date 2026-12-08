@@ -167,7 +167,7 @@ class SourceTracker:
 
     async def refresh_flags(self) -> None:
         """Admins toggle ``enabled`` through the API; honour it on the next cycle."""
-        docs = await self.repo.find({"name": {"$in": list(self.sources)}}, projection={"name": 1, "enabled": 1})
+        docs = await self.repo.find({"name": {"$in": list(self.sources)}})
         for doc in docs:
             state = self.sources.get(doc.name)
             if state and state.enabled != doc.enabled:
