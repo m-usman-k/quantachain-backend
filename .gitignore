@@ -1,5 +1,7 @@
 # Local docs / notes (never committed)
 .docs/
+.credentials/
+credentials/
 
 # Environment & Secrets (never committed or pushed to git / VPS)
 .env
