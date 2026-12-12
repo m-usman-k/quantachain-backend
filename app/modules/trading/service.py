@@ -232,15 +232,19 @@ class TradingService:
     async def _live_cash(self, user: User) -> float | None:
         if not self.settings.live_trading_enabled:
             return None
-        credential = await self.credentials.get_for_exchange(user.id or "", self.settings.default_exchange)
+        user_id = user.id or ""
+        credential = await self.credentials.get_for_exchange(user_id, self.settings.default_exchange)
         if credential is None:
-            return None
+            creds = await self.credentials.for_user(user_id)
+            if not creds:
+                return None
+            credential = next((c for c in creds if c.is_valid), creds[0])
         try:
             async with self._adapter(credential) as adapter:
                 balances = await adapter.fetch_balance()
             return balances.get(self.settings.quote_asset)
         except AppError as exc:
-            logger.warning("live_balance_unavailable", user_id=user.id, error=exc.message)
+            logger.warning("live_balance_unavailable", user_id=user.id, exchange=credential.exchange, error=exc.message)
             return None
 
     async def portfolio_history(
