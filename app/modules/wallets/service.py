@@ -23,11 +23,18 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import DuplicateKeyError
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import AppError, ConflictError, FeatureDisabledError, NotFoundError, ValidationFailedError
+from app.core.exceptions import (
+    AppError,
+    ConflictError,
+    FeatureDisabledError,
+    ForbiddenError,
+    NotFoundError,
+    ValidationFailedError,
+)
 from app.core.pagination import PageParams
 from app.core.timeutils import utcnow
 from app.integrations.evm import is_address
-from app.modules.auth.models import User
+from app.modules.auth.models import KycStatus, User
 from app.modules.wallets import evm_tx, hd
 from app.modules.wallets.chains import ChainDef, enabled_chains, get_chain, require_chain, rpc_url
 from app.modules.wallets.explorers import build_explorer, from_base_units
@@ -255,10 +262,20 @@ class WalletService:
         return round_amount(total)
 
     async def spend_quote(
-        self, user_id: str, amount: float, *, reference: str | None = None, note: str = "Trade"
+        self,
+        user_id: str,
+        amount: float,
+        *,
+        reference: str | None = None,
+        note: str = "Trade",
+        dedupe_prefix: str | None = None,
     ) -> bool:
         """Debit ``amount`` of the quote asset, draining networks largest-first. Atomic-ish: a
         partial spend that cannot complete is rolled back and ``False`` is returned."""
+        import math
+
+        if not math.isfinite(amount) or amount <= 0:
+            return amount == 0
         amount = round_amount(amount)
         if amount <= 0:
             return True
@@ -297,14 +314,25 @@ class WalletService:
                     balance_after=balance_after,
                     status=WalletTxStatus.CONFIRMED,
                     reference=reference,
+                    dedupe_key=f"{dedupe_prefix}:{chain_key}" if dedupe_prefix else None,
                     note=note,
                 )
             )
         return True
 
     async def receive_quote(
-        self, user_id: str, amount: float, *, reference: str | None = None, note: str = "Trade"
+        self,
+        user_id: str,
+        amount: float,
+        *,
+        reference: str | None = None,
+        note: str = "Trade",
+        dedupe_prefix: str | None = None,
     ) -> None:
+        import math
+
+        if not math.isfinite(amount) or amount <= 0:
+            return
         amount = round_amount(amount)
         if amount <= 0:
             return
@@ -321,6 +349,7 @@ class WalletService:
                 balance_after=account.available,
                 status=WalletTxStatus.CONFIRMED,
                 reference=reference,
+                dedupe_key=f"{dedupe_prefix}:{chain.key}" if dedupe_prefix else None,
                 note=note,
             )
         )
@@ -516,6 +545,10 @@ class WalletService:
     # -------------------------------------------------------- withdrawals
     async def request_withdrawal(self, user: User, payload: WithdrawalCreate) -> WithdrawalRequest:
         self._require_enabled()
+        if user.kyc_status != KycStatus.APPROVED:
+            raise ForbiddenError(
+                "KYC verification is required before requesting a withdrawal. Complete Identity Verification in Settings."
+            )
         chain = require_chain(payload.chain)
         self._require_enabled_chain(chain)
         token = chain.token(payload.asset)
@@ -529,21 +562,31 @@ class WalletService:
         destination = validate_destination(chain, payload.to_address)
         user_id = user.id or ""
 
+        if payload.client_withdrawal_id and await self.withdrawals.exists(
+            {"client_withdrawal_id": payload.client_withdrawal_id}
+        ):
+            raise ConflictError("A withdrawal with this client_withdrawal_id already exists")
+
         locked = await self.accounts.lock(user_id, chain.key, token.symbol, amount)
         if locked is None:
             raise ValidationFailedError(f"Insufficient available {token.symbol} balance")
 
-        request = await self.withdrawals.insert(
-            WithdrawalRequest(
-                user_id=user_id,
-                chain=chain.key,
-                asset=token.symbol,
-                amount=amount,
-                fee=0.0,
-                to_address=destination,
-                status=WithdrawalStatus.PENDING,
+        try:
+            request = await self.withdrawals.insert(
+                WithdrawalRequest(
+                    user_id=user_id,
+                    chain=chain.key,
+                    asset=token.symbol,
+                    amount=amount,
+                    fee=0.0,
+                    to_address=destination,
+                    status=WithdrawalStatus.PENDING,
+                    **({"client_withdrawal_id": payload.client_withdrawal_id} if payload.client_withdrawal_id else {}),
+                )
             )
-        )
+        except DuplicateKeyError as exc:
+            await self.accounts.unlock(user_id, chain.key, token.symbol, amount)
+            raise ConflictError("A withdrawal with this client_withdrawal_id already exists") from exc
         await self.ledger.insert_idempotent(
             WalletTransaction(
                 user_id=user_id,
@@ -636,16 +679,18 @@ class WalletService:
                 tx_hash = await self._broadcast_evm(request, chain)
             else:
                 tx_hash = await self._broadcast_tron(request, chain)
-        except AppError as exc:
+        except Exception as exc:
+            err_msg = exc.message if isinstance(exc, AppError) else f"{type(exc).__name__}: {exc}"
             failed = await self.withdrawals.transition(
                 request.id or "",
                 from_statuses={WithdrawalStatus.APPROVED, WithdrawalStatus.BROADCASTING},
                 to_status=WithdrawalStatus.FAILED,
-                fields={"error": exc.message},
+                fields={"error": err_msg},
             )
-            await self.accounts.unlock(request.user_id, request.chain, request.asset, request.amount)
-            await self._mark_withdrawal_tx(request, WalletTxStatus.FAILED, exc.message)
-            logger.error("wallet_withdrawal_failed", withdrawal_id=request.id, error=exc.message)
+            if failed is not None:
+                await self.accounts.unlock(request.user_id, request.chain, request.asset, request.amount)
+                await self._mark_withdrawal_tx(request, WalletTxStatus.FAILED, err_msg)
+            logger.error("wallet_withdrawal_failed", withdrawal_id=request.id, error=err_msg)
             return failed or request
         updated = await self.withdrawals.transition(
             request.id or "",

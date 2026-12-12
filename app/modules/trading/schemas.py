@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
@@ -25,9 +26,9 @@ class OrderCreate(BaseModel):
     symbol: str = Field(min_length=1, max_length=12, pattern=r"^[A-Za-z0-9]+$", description="Base asset, e.g. BTC")
     side: OrderSide
     type: OrderType = OrderType.MARKET
-    quantity: float = Field(gt=0, description="Base-asset quantity")
-    price: float | None = Field(default=None, gt=0, description="Limit price (limit / stop_limit)")
-    stop_price: float | None = Field(default=None, gt=0, description="Trigger price (stop_loss / stop_limit)")
+    quantity: float = Field(gt=0, le=1e12, description="Base-asset quantity")
+    price: float | None = Field(default=None, gt=0, le=1e12, description="Limit price (limit / stop_limit)")
+    stop_price: float | None = Field(default=None, gt=0, le=1e12, description="Trigger price (stop_loss / stop_limit)")
     mode: TradeMode = TradeMode.PAPER
     exchange: str | None = Field(default=None, max_length=32, description="ccxt id; defaults to the server default")
     source: OrderSource = OrderSource.MANUAL
@@ -38,6 +39,13 @@ class OrderCreate(BaseModel):
         pattern=r"^[A-Za-z0-9_-]+$",
         description="Optional idempotency key; a repeated id returns 409",
     )
+
+    @field_validator("quantity", "price", "stop_price", mode="after")
+    @classmethod
+    def _finite_numbers(cls, value: float | None) -> float | None:
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            raise ValueError("Value must be a finite positive number")
+        return value
 
     @field_validator("symbol", mode="after")
     @classmethod

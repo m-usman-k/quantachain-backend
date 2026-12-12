@@ -109,7 +109,12 @@ class PdfReportBuilder:
         width = A4[0] - 4 * cm
         drawing = Drawing(width, height + 1.2 * cm)
         plot = LinePlot()
-        plot.x, plot.y, plot.width, plot.height = int(1.2 * cm), int(0.9 * cm), int(width - 1.6 * cm), int(height - 0.4 * cm)
+        plot.x, plot.y, plot.width, plot.height = (
+            int(1.2 * cm),
+            int(0.9 * cm),
+            int(width - 1.6 * cm),
+            int(height - 0.4 * cm),
+        )
         plot.data = [
             [(float(i), float(v)) for i, v in enumerate(values) if v is not None] for values in series.values()
         ] or [[(0.0, 0.0)]]
@@ -142,9 +147,7 @@ class PdfReportBuilder:
 
     def bullet_list(self, items: Sequence[str]) -> PdfReportBuilder:
         flowables = [ListItem(Paragraph(i, self._styles["body"])) for i in items]
-        self._story.append(
-            ListFlowable(cast(Any, flowables), bulletType="bullet", leftIndent=12)
-        )
+        self._story.append(ListFlowable(cast(Any, flowables), bulletType="bullet", leftIndent=12))
         self._story.append(Spacer(1, 6))
         return self
 

@@ -25,6 +25,7 @@ from app.modules.admin.schemas import (
     KycSubmissionAdminOut,
     LiveFeedResponse,
     LogRecordOut,
+    TestRunRequest,
     MetricPoint,
     ModelControlOut,
     OverrideRequest,
@@ -288,7 +289,9 @@ async def get_kyc(submission_id: str, service: Service) -> KycSubmissionAdminOut
     return await service.get_kyc(submission_id)
 
 
-@router.post("/kyc/{submission_id}/review", response_model=KycSubmissionAdminOut, summary="Approve or reject KYC submission")
+@router.post(
+    "/kyc/{submission_id}/review", response_model=KycSubmissionAdminOut, summary="Approve or reject KYC submission"
+)
 async def review_kyc(submission_id: str, payload: KycReviewRequest, service: Service) -> KycSubmissionAdminOut:
     return await service.review_kyc(
         submission_id,
@@ -299,12 +302,20 @@ async def review_kyc(submission_id: str, payload: KycReviewRequest, service: Ser
 
 
 # --------------------------------------------------------- Dataset Explorer
-@router.get("/dataset/collections", response_model=list[DatasetCollectionInfo], summary="List all MongoDB collections and counts")
+@router.get(
+    "/dataset/collections",
+    response_model=list[DatasetCollectionInfo],
+    summary="List all MongoDB collections and counts",
+)
 async def dataset_collections(service: Service) -> list[DatasetCollectionInfo]:
     return await service.dataset_collections()
 
 
-@router.get("/dataset/{collection}", response_model=DatasetPageOut, summary="Traverse and filter any collection (secrets redacted)")
+@router.get(
+    "/dataset/{collection}",
+    response_model=DatasetPageOut,
+    summary="Traverse and filter any collection (secrets redacted)",
+)
 async def dataset_rows(
     collection: str,
     service: Service,
@@ -345,7 +356,9 @@ async def dataset_export(
 
 
 # --------------------------------------------------------------- Live Feeds
-@router.get("/feeds/live", response_model=LiveFeedResponse, summary="Unified live feed from RSS, NewsAPI, Reddit, X and Bluesky")
+@router.get(
+    "/feeds/live", response_model=LiveFeedResponse, summary="Unified live feed from RSS, NewsAPI, Reddit, X and Bluesky"
+)
 async def live_feeds(
     service: Service,
     platform: Annotated[str | None, Query()] = None,
@@ -354,3 +367,34 @@ async def live_feeds(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> LiveFeedResponse:
     return await service.live_feeds(platform=platform, symbol=symbol, q=q, limit=limit)
+
+
+# -------------------------------------------------------------- Test Runner
+@router.get("/tests/catalog", summary="List test modules, test cases, and feature-to-test mapping")
+async def tests_catalog(db: DB, settings: SettingsDep, _: AdminUser, refresh: bool = False) -> dict[str, Any]:
+    from app.modules.admin.test_runner import TestRunnerService
+
+    return await TestRunnerService(db, settings).catalog(refresh=refresh)
+
+
+@router.post("/tests/run", status_code=status.HTTP_202_ACCEPTED, summary="Trigger an isolated test suite run")
+async def run_tests(payload: TestRunRequest, db: DB, settings: SettingsDep, admin: AdminUser) -> dict[str, Any]:
+    from app.modules.admin.test_runner import TestRunnerService
+
+    return await TestRunnerService(db, settings).start_run(
+        scope=payload.scope, target=payload.target, triggered_by=admin.email
+    )
+
+
+@router.get("/tests/runs", summary="List past automated test runs")
+async def list_test_runs(db: DB, settings: SettingsDep, _: AdminUser, limit: int = 25) -> list[dict[str, Any]]:
+    from app.modules.admin.test_runner import TestRunnerService
+
+    return await TestRunnerService(db, settings).list_runs(limit=min(max(limit, 1), 100))
+
+
+@router.get("/tests/runs/{run_id}", summary="Inspect a single test run with case results and logs")
+async def get_test_run(run_id: str, db: DB, settings: SettingsDep, _: AdminUser) -> dict[str, Any]:
+    from app.modules.admin.test_runner import TestRunnerService
+
+    return await TestRunnerService(db, settings).get_run(run_id)

@@ -63,6 +63,7 @@ class Collections:
     SYSTEM_METRICS = "system_metrics"  # time-series
     SCHEDULER_JOBS = "scheduler_jobs"
     WORKER_STATE = "worker_state"
+    TEST_RUNS = "test_runs"
     # module 8 - research
     REPORTS = "reports"
     CHAT_SESSIONS = "chat_sessions"
@@ -204,6 +205,10 @@ REGULAR_INDEXES: dict[str, list[IndexModel]] = {
     Collections.MODEL_CONTROLS: [_idx(("name", ASCENDING), unique=True)],
     Collections.SCHEDULER_JOBS: [_idx(("name", ASCENDING), unique=True)],
     Collections.WORKER_STATE: [_idx(("key", ASCENDING), unique=True)],
+    Collections.TEST_RUNS: [
+        _idx(("triggered_at", DESCENDING)),
+        _idx(("status", ASCENDING), ("triggered_at", DESCENDING)),
+    ],
     Collections.REPORTS: [
         _idx(("user_id", ASCENDING), ("created_at", DESCENDING)),
         _idx(("status", ASCENDING)),
@@ -235,6 +240,7 @@ REGULAR_INDEXES: dict[str, list[IndexModel]] = {
     Collections.WITHDRAWAL_REQUESTS: [
         _idx(("user_id", ASCENDING), ("created_at", DESCENDING)),
         _idx(("status", ASCENDING), ("created_at", ASCENDING)),
+        _idx(("client_withdrawal_id", ASCENDING), unique=True, sparse=True),
     ],
 }
 

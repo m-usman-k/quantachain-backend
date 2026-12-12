@@ -187,9 +187,7 @@ class RedditClient(ProviderClient):
         super().__init__(
             "reddit",
             "https://www.reddit.com",
-            headers={
-                "User-Agent": "Mozilla/5.0 (compatible; QuantaChainBot/1.0; +https://16.16.208.80.nip.io)"
-            },
+            headers={"User-Agent": "Mozilla/5.0 (compatible; QuantaChainBot/1.0; +https://16.16.208.80.nip.io)"},
             timeout=20.0,
             retries=1,
         )
@@ -334,7 +332,9 @@ class XClient(ProviderClient):
                                 external_id=f"x:{ext_id}",
                                 title=title,
                                 text=sanitize_text(entry.get("summary"), max_length=1000) or title,
-                                url=link.replace(bridge.rstrip("/"), "https://x.com") if link else f"https://x.com/{handle}",
+                                url=link.replace(bridge.rstrip("/"), "https://x.com")
+                                if link
+                                else f"https://x.com/{handle}",
                                 author=f"@{handle}",
                                 posted_at=posted,
                                 community=handle,
@@ -358,7 +358,9 @@ class BlueskyClient(ProviderClient):
             retries=1,
         )
 
-    async def search_crypto(self, *, query: str = "crypto OR bitcoin OR ethereum", limit: int = 30) -> list[RawSocialPost]:
+    async def search_crypto(
+        self, *, query: str = "crypto OR bitcoin OR ethereum", limit: int = 30
+    ) -> list[RawSocialPost]:
         posts: list[RawSocialPost] = []
         try:
             payload = await self.get_json(

@@ -33,6 +33,7 @@ class CashAccount(Protocol):
         realized_delta: float = 0.0,
         fee_delta: float = 0.0,
         require: bool = True,
+        reference: str | None = None,
     ) -> bool: ...
 
 
@@ -62,6 +63,7 @@ class PaperCash:
         realized_delta: float = 0.0,
         fee_delta: float = 0.0,
         require: bool = True,
+        reference: str | None = None,
     ) -> bool:
         account = await self.accounts.adjust(
             user_id,
@@ -93,11 +95,18 @@ class WalletCash:
         realized_delta: float = 0.0,
         fee_delta: float = 0.0,
         require: bool = True,
+        reference: str | None = None,
     ) -> bool:
         if cash_delta < 0:
-            return await self.wallet.spend_quote(user_id, -cash_delta)
+            prefix = f"trade:{reference}:debit" if reference else None
+            return await self.wallet.spend_quote(
+                user_id, -cash_delta, reference=reference, dedupe_prefix=prefix
+            )
         if cash_delta > 0:
-            await self.wallet.receive_quote(user_id, cash_delta)
+            prefix = f"trade:{reference}:credit" if reference else None
+            await self.wallet.receive_quote(
+                user_id, cash_delta, reference=reference, dedupe_prefix=prefix
+            )
         return True
 
 

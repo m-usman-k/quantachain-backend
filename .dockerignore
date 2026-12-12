@@ -45,8 +45,6 @@ tmp
 temp
 .cache
 cache
-.tests
-tests
 docs
 *.md
 Makefile

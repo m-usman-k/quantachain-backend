@@ -341,8 +341,10 @@ class PortfolioService:
             "updated_at": portfolio.updated_at.isoformat(),
         }
 
-    async def publish(self, user_id: str, mode: TradeMode = TradeMode.PAPER) -> PortfolioOut:
-        portfolio = await self.valuation(user_id, mode)
+    async def publish(
+        self, user_id: str, mode: TradeMode = TradeMode.PAPER, *, live_cash: float | None = None
+    ) -> PortfolioOut:
+        portfolio = await self.valuation(user_id, mode, live_cash=live_cash)
         self.bus.publish(Topics.PORTFOLIO, self.portfolio_event(user_id, portfolio))
         return portfolio
 

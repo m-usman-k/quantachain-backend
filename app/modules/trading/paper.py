@@ -306,10 +306,22 @@ class PaperEngine:
 
         cash = self._cash_for(order.mode)
         if order.side == OrderSide.BUY:
-            ok = await cash.adjust(order.user_id, cash_delta=-(notional + fee), fee_delta=fee)
+            ok = await cash.adjust(
+                order.user_id, cash_delta=-(notional + fee), fee_delta=fee, reference=claimed.id
+            )
             if not ok:
                 return await self._unfill(claimed, "Insufficient cash at fill time")
-            _, realized = await self.ledger.apply_position(claimed, quantity, price, fee)
+            try:
+                _, realized = await self.ledger.apply_position(claimed, quantity, price, fee)
+            except Exception:
+                await cash.adjust(
+                    order.user_id,
+                    cash_delta=notional + fee,
+                    fee_delta=-fee,
+                    require=False,
+                    reference=f"{claimed.id}:refund",
+                )
+                raise
         else:
             position, realized = await self.ledger.apply_position(claimed, quantity, price, fee)
             if position is None:
@@ -320,11 +332,13 @@ class PaperEngine:
                 realized_delta=realized,
                 fee_delta=fee,
                 require=False,
+                reference=claimed.id,
             )
 
         fill = await self.ledger.insert_fill(claimed, quantity, price, fee, realized)
         self.ledger.publish_order(claimed)
-        await self.portfolio.publish(order.user_id, order.mode)
+        live_bal = await cash.balance(order.user_id) if order.mode == TradeMode.LIVE else None
+        await self.portfolio.publish(order.user_id, order.mode, live_cash=live_bal)
         await self.ledger.notify_fill(claimed, fill)
         self._track_fill()
         logger.info(

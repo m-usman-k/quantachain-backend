@@ -446,7 +446,9 @@ class MarketIngestion:
                     failures += 1
                     logger.warning("reddit_fetch_failed", subreddit=subreddit, error=str(exc))
                     continue
-                self.tracker.event("reddit", count=max(len(posts), 1), latency_ms=(time.perf_counter() - started) * 1000)
+                self.tracker.event(
+                    "reddit", count=max(len(posts), 1), latency_ms=(time.perf_counter() - started) * 1000
+                )
                 reddit_fetched += len(posts)
                 summary["fetched"] += len(posts)
                 for post in posts:
@@ -473,7 +475,9 @@ class MarketIngestion:
                 x_posts = await self.x_client.fetch_posts(limit=30)
                 x_fetched = len(x_posts)
                 summary["fetched"] += x_fetched
-                self.tracker.event("x_stream", count=max(x_fetched, 1), latency_ms=(time.perf_counter() - started) * 1000)
+                self.tracker.event(
+                    "x_stream", count=max(x_fetched, 1), latency_ms=(time.perf_counter() - started) * 1000
+                )
                 for post in x_posts:
                     if await self._store_social(post, detector):
                         x_new += 1
@@ -489,7 +493,9 @@ class MarketIngestion:
                 b_posts = await self.bluesky.search_crypto(limit=30)
                 bsky_fetched = len(b_posts)
                 summary["fetched"] += bsky_fetched
-                self.tracker.event("x_stream", count=max(bsky_fetched, 1), latency_ms=(time.perf_counter() - started) * 1000)
+                self.tracker.event(
+                    "x_stream", count=max(bsky_fetched, 1), latency_ms=(time.perf_counter() - started) * 1000
+                )
                 for post in b_posts:
                     if await self._store_social(post, detector):
                         bsky_new += 1
@@ -505,7 +511,9 @@ class MarketIngestion:
             if stream_errors == 2:
                 self.tracker.error("x_stream", "X and Bluesky fetches failed")
             else:
-                self.tracker.set_status("x_stream", SourceStatus.ACTIVE if (x_fetched or bsky_fetched) else SourceStatus.DEGRADED)
+                self.tracker.set_status(
+                    "x_stream", SourceStatus.ACTIVE if (x_fetched or bsky_fetched) else SourceStatus.DEGRADED
+                )
 
         if summary["new"]:
             await self.tracker.log(

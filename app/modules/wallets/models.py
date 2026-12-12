@@ -116,6 +116,7 @@ class WithdrawalRequest(Document):
     confirmed_at: datetime | None = None
     confirmations: int = 0
     error: str | None = None
+    client_withdrawal_id: str | None = None
 
     @property
     def net_amount(self) -> float:

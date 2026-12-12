@@ -17,6 +17,8 @@ WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 COPY app ./app
 COPY scripts ./scripts
+COPY pyproject.toml .
+COPY .tests ./.tests
 RUN mkdir -p /app/.var && chown -R app:app /app
 USER app
 EXPOSE 8000

@@ -684,7 +684,18 @@ class AdminService:
             filters[filter_field] = {"$regex": filter_value, "$options": "i"}
         if q:
             sample = await col.find_one({})
-            search_fields = ["email", "name", "title", "symbol", "platform", "source_name", "status", "action", "user_email", "legal_full_name"]
+            search_fields = [
+                "email",
+                "name",
+                "title",
+                "symbol",
+                "platform",
+                "source_name",
+                "status",
+                "action",
+                "user_email",
+                "legal_full_name",
+            ]
             if isinstance(sample, dict):
                 candidates = [f for f in search_fields if f in sample and f not in self._REDACT_KEYS]
                 if not candidates:
@@ -726,7 +737,10 @@ class AdminService:
         writer.writerow(fields)
         for item in page_data.items:
             writer.writerow(
-                [json.dumps(item.get(f), default=str) if isinstance(item.get(f), (dict, list)) else item.get(f, "") for f in fields]
+                [
+                    json.dumps(item.get(f), default=str) if isinstance(item.get(f), (dict, list)) else item.get(f, "")
+                    for f in fields
+                ]
             )
         return buffer.getvalue().encode()
 
@@ -750,7 +764,10 @@ class AdminService:
             news_filter["symbols"] = sym
             social_filter["symbols"] = sym
         if q:
-            news_filter["$or"] = [{"title": {"$regex": q, "$options": "i"}}, {"summary": {"$regex": q, "$options": "i"}}]
+            news_filter["$or"] = [
+                {"title": {"$regex": q, "$options": "i"}},
+                {"summary": {"$regex": q, "$options": "i"}},
+            ]
             social_filter["$or"] = [{"title": {"$regex": q, "$options": "i"}}, {"text": {"$regex": q, "$options": "i"}}]
 
         want_news = platform in (None, "", "all", "rss", "newsapi")
@@ -819,11 +836,21 @@ class AdminService:
         items = items[:limit]
 
         counts: dict[str, int] = {
-            "rss": await self.db[Collections.NEWS_ARTICLES].count_documents({"origin": "rss", "published_at": {"$gte": since_24h}}),
-            "newsapi": await self.db[Collections.NEWS_ARTICLES].count_documents({"origin": "newsapi", "published_at": {"$gte": since_24h}}),
-            "reddit": await self.db[Collections.SOCIAL_POSTS].count_documents({"platform": "reddit", "posted_at": {"$gte": since_24h}}),
-            "x": await self.db[Collections.SOCIAL_POSTS].count_documents({"platform": "x", "posted_at": {"$gte": since_24h}}),
-            "bluesky": await self.db[Collections.SOCIAL_POSTS].count_documents({"platform": "bluesky", "posted_at": {"$gte": since_24h}}),
+            "rss": await self.db[Collections.NEWS_ARTICLES].count_documents(
+                {"origin": "rss", "published_at": {"$gte": since_24h}}
+            ),
+            "newsapi": await self.db[Collections.NEWS_ARTICLES].count_documents(
+                {"origin": "newsapi", "published_at": {"$gte": since_24h}}
+            ),
+            "reddit": await self.db[Collections.SOCIAL_POSTS].count_documents(
+                {"platform": "reddit", "posted_at": {"$gte": since_24h}}
+            ),
+            "x": await self.db[Collections.SOCIAL_POSTS].count_documents(
+                {"platform": "x", "posted_at": {"$gte": since_24h}}
+            ),
+            "bluesky": await self.db[Collections.SOCIAL_POSTS].count_documents(
+                {"platform": "bluesky", "posted_at": {"$gte": since_24h}}
+            ),
         }
         source_docs = await self.db[Collections.INGESTION_SOURCES].find({}).to_list(length=50)
         sources = [self._sanitize_doc(s) for s in source_docs]

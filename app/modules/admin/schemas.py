@@ -279,4 +279,9 @@ class LiveFeedResponse(BaseModel):
     generated_at: datetime
 
 
+class TestRunRequest(BaseModel):
+    scope: Literal["full", "module", "test"] = "full"
+    target: str | None = Field(default=None, max_length=256)
+
+
 __all__ = [name for name in globals() if name[0].isupper()]

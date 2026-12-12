@@ -8,6 +8,7 @@ sparse index on ``dedupe_key``.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from pymongo import ASCENDING, DESCENDING, ReturnDocument
@@ -32,6 +33,15 @@ CAS_ATTEMPTS = 8
 
 class StaleBalanceError(RuntimeError):
     """A compare-and-set balance update kept losing against concurrent writers."""
+
+
+def _require_positive(amount: float) -> float:
+    if not math.isfinite(amount):
+        raise ValueError("Amount must be finite")
+    rounded = round_amount(amount)
+    if rounded <= 0:
+        raise ValueError("Amount must be positive")
+    return rounded
 
 
 class WalletAddressRepository(Repository[WalletAddress]):
@@ -91,9 +101,7 @@ class WalletAccountRepository(Repository[WalletAccount]):
         raise StaleBalanceError(f"Wallet {chain}/{asset} for user {user_id} is being updated concurrently")
 
     async def credit(self, user_id: str, chain: str, asset: str, amount: float) -> WalletAccount:
-        amount = round_amount(amount)
-        if amount <= 0:
-            raise ValueError("Credit amount must be positive")
+        amount = _require_positive(amount)
 
         def mutate(available: float, locked: float) -> tuple[float, float]:
             return available + amount, locked
@@ -105,7 +113,7 @@ class WalletAccountRepository(Repository[WalletAccount]):
 
     async def debit(self, user_id: str, chain: str, asset: str, amount: float) -> WalletAccount | None:
         """Deduct from available; ``None`` when the balance is insufficient."""
-        amount = round_amount(amount)
+        amount = _require_positive(amount)
 
         def mutate(available: float, locked: float) -> tuple[float, float] | None:
             if available + 1e-12 < amount:
@@ -116,7 +124,7 @@ class WalletAccountRepository(Repository[WalletAccount]):
 
     async def lock(self, user_id: str, chain: str, asset: str, amount: float) -> WalletAccount | None:
         """Move ``amount`` from available to locked (reserve for a withdrawal)."""
-        amount = round_amount(amount)
+        amount = _require_positive(amount)
 
         def mutate(available: float, locked: float) -> tuple[float, float] | None:
             if available + 1e-12 < amount:
@@ -127,7 +135,7 @@ class WalletAccountRepository(Repository[WalletAccount]):
 
     async def unlock(self, user_id: str, chain: str, asset: str, amount: float) -> WalletAccount | None:
         """Return locked funds to available (rejected/failed/canceled withdrawal)."""
-        amount = round_amount(amount)
+        amount = _require_positive(amount)
 
         def mutate(available: float, locked: float) -> tuple[float, float] | None:
             if locked + 1e-12 < amount:
@@ -138,7 +146,7 @@ class WalletAccountRepository(Repository[WalletAccount]):
 
     async def release(self, user_id: str, chain: str, asset: str, amount: float) -> WalletAccount | None:
         """Spend locked funds for good (confirmed withdrawal)."""
-        amount = round_amount(amount)
+        amount = _require_positive(amount)
 
         def mutate(available: float, locked: float) -> tuple[float, float] | None:
             if locked + 1e-12 < amount:

@@ -38,3 +38,9 @@ aiosmtplib>=3.0
 
 # Keccak-256 (EIP-55 checksums, Moralis webhook signatures)
 pycryptodome>=3.20
+
+# Automated test runner
+pytest>=8.0
+pytest-asyncio>=0.23
+pytest-cov>=5.0
+asgi-lifespan>=2.1

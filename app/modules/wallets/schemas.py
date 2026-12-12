@@ -6,6 +6,7 @@ Secrets and derivation indexes never appear here. Amounts are human floats
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
@@ -112,8 +113,22 @@ class WalletTransactionOut(BaseModel):
 class WithdrawalCreate(BaseModel):
     chain: str = Field(min_length=2, max_length=32)
     asset: str = Field(min_length=1, max_length=12)
-    amount: float = Field(gt=0)
+    amount: float = Field(gt=0, le=1e12)
     to_address: str = Field(min_length=8, max_length=128)
+    client_withdrawal_id: str | None = Field(
+        default=None,
+        min_length=8,
+        max_length=64,
+        pattern=r"^[A-Za-z0-9_-]+$",
+        description="Optional idempotency key; repeated id returns 409",
+    )
+
+    @field_validator("amount", mode="after")
+    @classmethod
+    def _finite_amount(cls, value: float) -> float:
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError("Withdrawal amount must be a finite positive number")
+        return value
 
     @field_validator("chain", mode="after")
     @classmethod
