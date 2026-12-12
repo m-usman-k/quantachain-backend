@@ -23,7 +23,6 @@ services:
     environment:
       MONGODB_URI: mongodb://mongo:27017
       MONGODB_DB: quantachain
-      PUBLIC_BASE_URL: http://localhost:8000
       RUN_WORKERS_IN_API: "false"
     ports:
       - "8000:8000"
