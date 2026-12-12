@@ -76,6 +76,5 @@ tmp/
 .temp/
 temp/
 
-# Tests (local only, never committed or pushed to host/vps)
-.tests/
+# Tests
 tests/
