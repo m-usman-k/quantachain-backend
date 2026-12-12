@@ -129,6 +129,24 @@ class CcxtAdapter:
         totals = balance.get("free", {}) if isinstance(balance, dict) else {}
         return {asset: float(amount) for asset, amount in totals.items() if amount is not None}
 
+    async def fetch_usdt_deposit_address(self, network: str = "TRC20") -> dict[str, Any]:
+        """Fetch a USDT-only deposit address from the connected exchange."""
+        net = network.strip().upper()
+        try:
+            raw = await self._call("fetch_deposit_address", "USDT", {"network": net})
+        except ValidationFailedError:
+            raw = await self._call("fetch_deposit_address", "USDT")
+        address = str(raw.get("address") or "") if isinstance(raw, dict) else ""
+        if not address:
+            raise ExternalServiceError(f"{self.exchange_id}: did not return a USDT deposit address")
+        return {
+            "coin": "USDT",
+            "network": str(raw.get("network") or net),
+            "address": address,
+            "tag": raw.get("tag") if isinstance(raw, dict) else None,
+            "exchange": self.exchange_id,
+        }
+
     async def create_order(self, order: Order) -> dict[str, Any]:
         """Submit ``order``; returns the parsed exchange order."""
         side = str(order.side)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -345,6 +346,14 @@ class OrderBookOut(BaseModel):
     spread_pct: float | None
     last_update_id: int | None
     fetched_at: datetime
+
+
+class UsdtDepositAddressOut(BaseModel):
+    coin: Literal["USDT"] = "USDT"
+    network: str
+    address: str
+    tag: str | None = None
+    exchange: str
 
 
 __all__ = [name for name in globals() if name[0].isupper()]

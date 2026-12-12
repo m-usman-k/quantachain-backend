@@ -344,6 +344,17 @@ class TradingService:
             raise NotFoundError("Exchange key not found")
         await self.credentials.delete(credential_id)
 
+    async def usdt_deposit_address(self, user: User, credential_id: str, network: str = "TRC20") -> dict[str, Any]:
+        allowed = {"TRC20", "ERC20", "BEP20", "SOL", "MATIC", "ARBITRUM", "OPTIMISM"}
+        net = network.strip().upper()
+        if net not in allowed:
+            raise ValidationFailedError(f"Unsupported USDT network '{net}'. Allowed: {', '.join(sorted(allowed))}")
+        credential = await self.credentials.get_for_user(user.id or "", credential_id)
+        if credential is None:
+            raise NotFoundError("Exchange key not found")
+        async with self._adapter(credential) as adapter:
+            return await adapter.fetch_usdt_deposit_address(net)
+
 
 class LiveExecutor:
     """Submits and synchronises live orders through the user's stored exchange keys."""

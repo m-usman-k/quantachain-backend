@@ -23,6 +23,7 @@ from app.modules.trading.schemas import (
     PositionOut,
     TradingCapabilities,
     TradingSummary,
+    UsdtDepositAddressOut,
 )
 from app.modules.trading.service import TradingService
 
@@ -160,3 +161,18 @@ async def verify_key(credential_id: str, user: CurrentUser, service: Service) ->
 @router.delete("/exchange-keys/{credential_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_key(credential_id: str, user: CurrentUser, service: Service) -> None:
     await service.delete_key(user, credential_id)
+
+
+@router.get(
+    "/exchange-keys/{credential_id}/deposit-address",
+    response_model=UsdtDepositAddressOut,
+    summary="Fetch a USDT-only deposit address from the connected exchange",
+)
+async def usdt_deposit_address(
+    credential_id: str,
+    user: CurrentUser,
+    service: Service,
+    network: Annotated[str, Query(description="USDT network (TRC20, ERC20, BEP20, SOL, ARBITRUM)")] = "TRC20",
+) -> UsdtDepositAddressOut:
+    data = await service.usdt_deposit_address(user, credential_id, network=network)
+    return UsdtDepositAddressOut(**data)
