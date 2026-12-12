@@ -54,6 +54,11 @@ def test_env(mongo_uri: str) -> Iterator[dict[str, str]]:
         "DATA_DIR": os.path.join(os.getcwd(), ".var", "test"),
         "FIRST_ADMIN_EMAIL": "",
         "OPENAI_API_KEY": "",
+        "SMTP_HOST": "",
+        "GOOGLE_CLIENT_ID": "",
+        "GOOGLE_CLIENT_SECRET": "",
+        "GITHUB_CLIENT_ID": "",
+        "GITHUB_CLIENT_SECRET": "",
         "WALLET_ENABLED": "true",
         "WALLET_MASTER_MNEMONIC": (
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"

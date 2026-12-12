@@ -240,7 +240,11 @@ REGULAR_INDEXES: dict[str, list[IndexModel]] = {
     Collections.WITHDRAWAL_REQUESTS: [
         _idx(("user_id", ASCENDING), ("created_at", DESCENDING)),
         _idx(("status", ASCENDING), ("created_at", ASCENDING)),
-        _idx(("client_withdrawal_id", ASCENDING), unique=True, sparse=True),
+        _idx(
+            ("client_withdrawal_id", ASCENDING),
+            unique=True,
+            partialFilterExpression={"client_withdrawal_id": {"$type": "string"}},
+        ),
     ],
 }
 
