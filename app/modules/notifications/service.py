@@ -16,6 +16,7 @@ from app.core.pagination import PageParams
 from app.core.timeutils import utcnow
 from app.db.collections import Collections
 from app.db.repository import Repository
+from app.integrations.email import EmailClient
 from app.integrations.fcm import FCMClient
 from app.modules.auth.models import User
 from app.modules.auth.repository import UserRepository
@@ -46,7 +47,11 @@ PREFERENCE_FOR_TYPE: dict[NotificationType, str] = {
 
 class NotificationService:
     def __init__(
-        self, db: AsyncDatabase[dict[str, Any]], settings: Settings | None = None, fcm: FCMClient | None = None
+        self,
+        db: AsyncDatabase[dict[str, Any]],
+        settings: Settings | None = None,
+        fcm: FCMClient | None = None,
+        email: EmailClient | None = None,
     ) -> None:
         self.db = db
         self.settings = settings or get_settings()
@@ -54,6 +59,7 @@ class NotificationService:
         self.notifications = NotificationRepository(db)
         self.users = UserRepository(db)
         self.fcm = fcm or FCMClient(self.settings)
+        self.email = email or EmailClient(self.settings)
 
     # ------------------------------------------------------------- devices
     async def register_device(self, user: User, token: str, platform: str, app_version: str | None) -> DeviceToken:
@@ -117,7 +123,19 @@ class NotificationService:
             )
         await self.notifications.update(notification.id or "", {"push_status": status})
         notification.push_status = status
+        await self._send_email_if_enabled(user_id, title, body)
         return notification
+
+    async def _send_email_if_enabled(self, user_id: str, title: str, body: str) -> None:
+        if not self.email.configured:
+            return
+        try:
+            user = await self.users.get(user_id)
+            if user is None or not user.is_active or not user.preferences.notifications.email_alerts:
+                return
+            await self.email.send(to=[user.email], subject=f"[QuantaChain] {title}", text=body)
+        except Exception as exc:
+            logger.warning("notification_email_failed", user_id=user_id, error=str(exc))
 
     async def notify_subscribers(
         self,
