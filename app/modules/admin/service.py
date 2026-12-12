@@ -636,7 +636,8 @@ class AdminService:
         return value
 
     async def dataset_collections(self) -> list[DatasetCollectionInfo]:
-        infos = await self.db.list_collections()
+        cursor = await self.db.list_collections()
+        infos = await cursor.to_list(length=None)
         ts_names: set[str] = set()
         names: list[str] = []
         for info in infos:

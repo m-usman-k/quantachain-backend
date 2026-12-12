@@ -359,12 +359,29 @@ class BlueskyClient(ProviderClient):
         )
 
     async def search_crypto(self, *, query: str = "crypto OR bitcoin OR ethereum", limit: int = 30) -> list[RawSocialPost]:
-        payload = await self.get_json(
-            "/xrpc/app.bsky.feed.searchPosts",
-            params={"q": query, "limit": min(limit, 50), "sort": "latest"},
-        )
         posts: list[RawSocialPost] = []
-        for item in payload.get("posts", []):
+        try:
+            payload = await self.get_json(
+                "/xrpc/app.bsky.feed.searchPosts",
+                params={"q": query, "limit": min(limit, 50), "sort": "latest"},
+            )
+            raw_items = list(payload.get("posts", []))
+        except ExternalServiceError as exc:
+            logger.info("bluesky_search_fallback_to_author_feeds", error=str(exc))
+            raw_items = []
+            for actor in ("coindesk.com", "cointelegraph.com", "decrypt.co", "theblock.co", "cryptoslate.com"):
+                try:
+                    ap = await self.get_json(
+                        "/xrpc/app.bsky.feed.getAuthorFeed",
+                        params={"actor": actor, "limit": 10},
+                    )
+                    for entry in ap.get("feed", []):
+                        p = entry.get("post")
+                        if p:
+                            raw_items.append(p)
+                except ExternalServiceError:
+                    continue
+        for item in raw_items:
             uri = str(item.get("uri") or "")
             record = item.get("record") or {}
             author = item.get("author") or {}
