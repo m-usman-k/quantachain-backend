@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
 from app.modules.trading.models import (
-    ExchangeCredential,
     Fill,
     Order,
     OrderSide,
@@ -265,58 +263,12 @@ class PaperResetOut(BaseModel):
     portfolio: PortfolioOut
 
 
-# ------------------------------------------------------------ exchange keys
-class ExchangeKeyCreate(BaseModel):
-    exchange: str = Field(min_length=2, max_length=32, description="ccxt exchange id, e.g. binance")
-    api_key: str = Field(min_length=8, max_length=256)
-    secret: str = Field(min_length=8, max_length=512)
-    passphrase: str | None = Field(default=None, max_length=256, description="Required by OKX / Coinbase legacy")
-    label: str | None = Field(default=None, max_length=60)
-    testnet: bool = False
-
-    @field_validator("exchange", mode="after")
-    @classmethod
-    def _lower(cls, value: str) -> str:
-        return value.lower().strip()
-
-
-class ExchangeKeyOut(BaseModel):
-    id: str
-    exchange: str
-    label: str
-    key_preview: str
-    testnet: bool
-    permissions: list[str]
-    is_valid: bool | None
-    last_verified_at: datetime | None
-    last_error: str | None
-    created_at: datetime
-    updated_at: datetime | None
-
-    @classmethod
-    def from_model(cls, c: ExchangeCredential) -> ExchangeKeyOut:
-        return cls(
-            id=c.id or "",
-            exchange=c.exchange,
-            label=c.label,
-            key_preview=c.key_preview,
-            testnet=c.testnet,
-            permissions=c.permissions,
-            is_valid=c.is_valid,
-            last_verified_at=c.last_verified_at,
-            last_error=c.last_error,
-            created_at=c.created_at,
-            updated_at=c.updated_at,
-        )
-
-
 # ------------------------------------------------------------------- misc
 class TradingCapabilities(BaseModel):
     paper: bool = True
     live_enabled: bool
     kyc_required_for_live: bool = True
-    supported_exchanges: list[str]
-    default_exchange: str
+    wallet_enabled: bool = False
     quote_asset: str
     paper_starting_balance: float
     paper_fee_rate: float
@@ -330,7 +282,7 @@ class TradingSummary(BaseModel):
     paper_equity: float
     paper_total_return_pct: float | None
     paper_positions: int
-    exchange_keys: int
+    wallet_available: float
     live_enabled: bool
     generated_at: datetime
 
@@ -347,14 +299,6 @@ class OrderBookOut(BaseModel):
     spread_pct: float | None
     last_update_id: int | None
     fetched_at: datetime
-
-
-class UsdtDepositAddressOut(BaseModel):
-    coin: Literal["USDT"] = "USDT"
-    network: str
-    address: str
-    tag: str | None = None
-    exchange: str
 
 
 __all__ = [name for name in globals() if name[0].isupper()]

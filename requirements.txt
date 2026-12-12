@@ -31,7 +31,6 @@ numpy>=1.26
 reportlab>=4.0
 
 # Trading and AI providers
-ccxt>=4.3
 openai>=1.40
 
 # Email

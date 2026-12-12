@@ -172,23 +172,6 @@ class PaperAccount(Document):
     equity_high_water: float = 0.0
 
 
-class ExchangeCredential(Document):
-    """User API keys for a real exchange. Secrets are Fernet-encrypted at rest (``SecretBox``)."""
-
-    user_id: str
-    exchange: str  # ccxt id
-    label: str = ""
-    api_key_encrypted: str
-    secret_encrypted: str
-    passphrase_encrypted: str | None = None
-    key_preview: str  # "abcd…wxyz" - the only part of the key ever returned by the API
-    testnet: bool = False
-    permissions: list[str] = Field(default_factory=list)
-    is_valid: bool | None = None  # None = never verified (live trading disabled or provider unreachable)
-    last_verified_at: datetime | None = None
-    last_error: str | None = None
-
-
 __all__ = [
     "FINAL_STATUSES",
     "LIMIT_TYPES",
@@ -198,7 +181,6 @@ __all__ = [
     "QUOTE_DECIMALS",
     "STOP_TYPES",
     "WORKING_STATUSES",
-    "ExchangeCredential",
     "Fill",
     "Order",
     "OrderSide",

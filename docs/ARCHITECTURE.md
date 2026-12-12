@@ -75,6 +75,8 @@ metrics include `exchange_netflow_usd`, `active_whales`, `observed_active_addres
 
 **Fraud alerts** (`Collections.FRAUD_ALERTS`, Module 6): `{type (rug_pull|pump_and_dump|contract_vulnerability|blacklisted_wallet), severity (info|warning|critical), token_address, pair_address, title, body, evidence, fingerprint}`.
 
+**Custodial wallet** (`app/modules/wallets`; `Collections.WALLET_ADDRESSES`, `WALLET_ACCOUNTS`, `WALLET_TRANSACTIONS`, `WITHDRAWAL_REQUESTS`): one `WALLET_ADDRESS` per (user, chain), derived from the environment master seed via BIP44; one `WALLET_ACCOUNT` per (user, chain, asset) with `available`/`locked` (compare-and-set balances); every change appends a `WALLET_TRANSACTION` whose unique `dedupe_key` makes deposits idempotent; `WITHDRAWAL_REQUESTS` track admin-reviewed on-chain payouts. Trading settles against the quote-asset `WALLET_ACCOUNT` through `app/modules/trading/cash.py` (`WalletCash`). See [SECURITY.md](SECURITY.md) for custody and key handling.
+
 ## Request lifecycle
 
 1. `RequestContextMiddleware` assigns `X-Request-ID`, times the request, records metrics and logs an access line.

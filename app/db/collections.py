@@ -69,12 +69,16 @@ class Collections:
     CHAT_MESSAGES = "chat_messages"
     MARKET_INSIGHTS = "market_insights"
     # module 9 - trading
-    EXCHANGE_CREDENTIALS = "exchange_credentials"
     ORDERS = "orders"
     FILLS = "fills"
     POSITIONS = "positions"
     PAPER_ACCOUNTS = "paper_accounts"
     PORTFOLIO_SNAPSHOTS = "portfolio_snapshots"  # time-series
+    # custodial wallet
+    WALLET_ADDRESSES = "wallet_addresses"
+    WALLET_ACCOUNTS = "wallet_accounts"
+    WALLET_TRANSACTIONS = "wallet_transactions"
+    WITHDRAWAL_REQUESTS = "withdrawal_requests"
 
 
 @dataclass
@@ -207,7 +211,6 @@ REGULAR_INDEXES: dict[str, list[IndexModel]] = {
     Collections.CHAT_SESSIONS: [_idx(("user_id", ASCENDING), ("updated_at", DESCENDING))],
     Collections.CHAT_MESSAGES: [_idx(("session_id", ASCENDING), ("created_at", ASCENDING))],
     Collections.MARKET_INSIGHTS: [_idx(("period", ASCENDING), ("period_start", DESCENDING), unique=True)],
-    Collections.EXCHANGE_CREDENTIALS: [_idx(("user_id", ASCENDING), ("exchange", ASCENDING), unique=True)],
     Collections.ORDERS: [
         _idx(("user_id", ASCENDING), ("created_at", DESCENDING)),
         _idx(("user_id", ASCENDING), ("status", ASCENDING)),
@@ -217,6 +220,22 @@ REGULAR_INDEXES: dict[str, list[IndexModel]] = {
     Collections.FILLS: [_idx(("order_id", ASCENDING)), _idx(("user_id", ASCENDING), ("created_at", DESCENDING))],
     Collections.POSITIONS: [_idx(("user_id", ASCENDING), ("mode", ASCENDING), ("symbol", ASCENDING), unique=True)],
     Collections.PAPER_ACCOUNTS: [_idx(("user_id", ASCENDING), unique=True)],
+    Collections.WALLET_ADDRESSES: [
+        _idx(("user_id", ASCENDING), ("chain", ASCENDING), unique=True),
+        _idx(("chain", ASCENDING), ("address", ASCENDING), unique=True),
+    ],
+    Collections.WALLET_ACCOUNTS: [
+        _idx(("user_id", ASCENDING), ("chain", ASCENDING), ("asset", ASCENDING), unique=True)
+    ],
+    Collections.WALLET_TRANSACTIONS: [
+        _idx(("dedupe_key", ASCENDING), unique=True, sparse=True),
+        _idx(("user_id", ASCENDING), ("created_at", DESCENDING)),
+        _idx(("user_id", ASCENDING), ("chain", ASCENDING), ("asset", ASCENDING), ("created_at", DESCENDING)),
+    ],
+    Collections.WITHDRAWAL_REQUESTS: [
+        _idx(("user_id", ASCENDING), ("created_at", DESCENDING)),
+        _idx(("status", ASCENDING), ("created_at", ASCENDING)),
+    ],
 }
 
 

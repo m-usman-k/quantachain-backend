@@ -6,7 +6,7 @@ else
 PYTHON := .venv/bin/python
 endif
 
-.PHONY: install dev api worker test lint format seed admin docker-up docker-down
+.PHONY: install dev api worker test lint format seed admin wallet-seed docker-up docker-down
 
 install:        ## Create the virtualenv and install dev dependencies
 	python -m venv .venv
@@ -38,6 +38,9 @@ seed:           ## Seed demo data (synthetic candles, news, admin user)
 
 admin:          ## Create/promote an admin: make admin EMAIL=you@example.com PASSWORD=...
 	$(PYTHON) -m scripts.create_admin --email $(EMAIL) --password $(PASSWORD)
+
+wallet-seed:    ## Generate custodial-wallet secrets (mnemonic, seed hex, hot wallets)
+	$(PYTHON) -m scripts.gen_wallet_seed --seed-hex --hot-wallets
 
 docker-up:      ## Start MongoDB + API + worker with Docker Compose
 	docker compose up -d --build

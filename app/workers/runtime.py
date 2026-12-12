@@ -37,6 +37,7 @@ JOB_MODULES = (
     "app.modules.admin.jobs",
     "app.modules.research.jobs",
     "app.modules.trading.jobs",
+    "app.modules.wallets.jobs",
 )
 
 

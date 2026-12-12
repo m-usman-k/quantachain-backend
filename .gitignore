@@ -18,6 +18,10 @@ google-*.json
 .secrets/
 secrets/
 
+# Wallet secrets (only ever live in .env)
+.wallet/
+*.keystore
+
 # Python artifacts
 __pycache__/
 *.py[cod]

@@ -28,7 +28,6 @@ from app.db.models import to_object_id
 from app.db.repository import Repository
 from app.modules.trading.models import (
     WORKING_STATUSES,
-    ExchangeCredential,
     Fill,
     Order,
     OrderStatus,
@@ -271,21 +270,6 @@ class PaperAccountRepository(Repository[PaperAccount]):
         await self.col.update_one({"user_id": user_id}, {"$max": {"equity_high_water": round_quote(equity)}})
 
 
-class ExchangeCredentialRepository(Repository[ExchangeCredential]):
-    collection_name = Collections.EXCHANGE_CREDENTIALS
-    model = ExchangeCredential
-    not_found_message = "Exchange key not found"
-
-    async def for_user(self, user_id: str) -> list[ExchangeCredential]:
-        return await self.find({"user_id": user_id}, sort=[("exchange", ASCENDING)])
-
-    async def get_for_user(self, user_id: str, credential_id: str) -> ExchangeCredential | None:
-        return await self.find_one({"_id": to_object_id(credential_id), "user_id": user_id})
-
-    async def get_for_exchange(self, user_id: str, exchange: str) -> ExchangeCredential | None:
-        return await self.find_one({"user_id": user_id, "exchange": exchange.lower()})
-
-
 class PortfolioSnapshotRepository:
     """Equity curve points in a MongoDB time-series collection (``ts`` / ``meta {user_id, mode}``)."""
 
@@ -355,7 +339,6 @@ class PortfolioSnapshotRepository:
 
 __all__ = [
     "CAS_ATTEMPTS",
-    "ExchangeCredentialRepository",
     "FillRepository",
     "OrderRepository",
     "PaperAccountRepository",

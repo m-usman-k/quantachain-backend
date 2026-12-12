@@ -25,6 +25,7 @@ def include_optional_routers() -> None:
         "app.modules.admin.router",
         "app.modules.research.router",
         "app.modules.trading.router",
+        "app.modules.wallets.router",
         "app.modules.notifications.router",
     ):
         try:

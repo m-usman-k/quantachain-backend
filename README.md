@@ -17,7 +17,8 @@ trading behind one API, with an admin control plane on top.
 | 6 | Risk Assessment & Fraud Detection | ✅ | Solidity vulnerability scanner (SWC rules) & EVM bytecode analysis, rug-pull / pump-and-dump detection from DEX liquidity, Transparency & Liquidity Score (0-100), FCM & WebSocket alerts, AML blacklist & DEX pair watcher |
 | 7 | Admin Dashboard & Monitoring | ✅ | CPU/RAM/event-loop metrics, health dashboard, job scheduler controls, AI model pause/override, user management, audit export, error e-mail alerts |
 | 8 | Interactive Research Portal | ✅ | Aligned multi-metric chart series, multi-turn AI research assistant with tool calling (works without an API key), monthly/quarterly macro insights |
-| 9 | Trading & Order Execution | ✅ | Paper trading engine (market/limit/stop-loss with FIFO/WAC accounting), CCXT live adapter with AES-256-GCM encrypted exchange keys, real-time portfolio PnL, positions & trade history |
+| 9 | Trading & Order Execution | ✅ | Paper trading engine (market/limit/stop-loss with FIFO/WAC accounting), wallet-funded live trading (custodial multi-chain wallets, no exchange API keys), real-time portfolio PnL, positions & trade history |
+| — | Custodial Wallet | ✅ | Per-user, per-network wallets (EVM chains + TRON), BIP44 deposit addresses derived from a master seed, on-chain deposit detection, idempotent ledger, admin-reviewed withdrawals with on-chain signing |
 
 Cross-cutting: in-app + FCM push notifications, WebSocket streams (`/ws/market`, `/ws/onchain`,
 `/ws/alerts`, `/ws/portfolio`, `/ws/ingestion`), persisted job scheduler, structured logging,
@@ -87,7 +88,34 @@ full, commented list. Every third-party key is optional; features degrade gracef
 | `SMTP_*` | admin e-mail alerts | in-app admin notifications |
 | TensorFlow (`requirements-ml.txt`) | LSTM forecaster | statistical ensemble |
 
-Live trading is off by default (`LIVE_TRADING_ENABLED=false`); paper trading is always available.
+| `ETHERSCAN_API_KEY` | EVM deposit detection | wallet runs, but deposits are not auto-credited |
+| `WALLET_MASTER_MNEMONIC` / `WALLET_MASTER_SEED_HEX` | custodial wallet address derivation | wallet module disabled |
+| `TRON_API_KEY` | TRON deposit detection rate limits | public TronGrid (lower limits) |
+
+Live (wallet-funded) trading is off by default (`LIVE_TRADING_ENABLED=false`); paper trading is always
+available. Enable the wallet with `WALLET_ENABLED=true` and a master seed, then set
+`LIVE_TRADING_ENABLED=true` to trade against real wallet balances. **The master seed controls all user
+funds — back it up, keep it out of git, and never change it once users have deposited.**
+
+Deposits are detected per network (EVM via `ETHERSCAN_API_KEY`, TRON via TronGrid) and credited after the
+network's confirmation threshold. Withdrawals are reviewed by an admin, then signed and broadcast
+automatically on **both EVM and TRON**. For production, configure hot wallets
+(`WALLET_EVM_HOT_WALLET_PRIVATE_KEY` / `WALLET_TRON_HOT_WALLET_PRIVATE_KEY`) and enable
+`WALLET_AUTO_SWEEP=true` so user deposit balances are consolidated off the derived addresses and
+withdrawals are paid from the hot wallet. Because deposit addresses hold no native gas, a built-in
+**gas-station** (`WALLET_GAS_TOPUP_ENABLED`) has the hot wallet top up an address that holds tokens,
+then sweeps it on the next cycle — so the hot wallet must be funded with native gas.
+
+## Security
+
+Wallet keys are live money. Read [docs/SECURITY.md](docs/SECURITY.md) for the secret inventory,
+custody/threat model, production hardening (KMS/HSM, a separate signing service) and incident
+response. Generate the master seed and hot-wallet keys — printed to the terminal only, never written
+to disk — with:
+
+```bash
+python -m scripts.gen_wallet_seed --seed-hex --hot-wallets   # or: make wallet-seed
+```
 
 ## API overview
 
@@ -103,7 +131,8 @@ All routes are under `/api/v1` and documented in Swagger. Authenticate with
 | Prediction | `GET /predictions` (cross-timeframe matrix), `/predictions/{symbol}` (horizons, path, volatility, signals, model info), `/predictions/{symbol}/history`, `/predictions/{symbol}/volatility`, `/predictions/signals`, `/predictions/accuracy`, `POST /predictions/{symbol}/report` (PDF), admin `/predictions/weights`, `/predictions/models`, `/predictions/refresh` |
 | Fraud & Risk | `POST /fraud/scan`, `GET /fraud/scans/{id}`, `/fraud/scans/address/{chain}/{address}`, `/fraud/project-scores/{chain}/{address}`, `GET/POST /fraud/alerts`, `POST /fraud/alerts/{id}/acknowledge`, `GET/POST/DELETE /fraud/watched-pairs`, `GET/POST/DELETE /fraud/blacklist`, `GET /fraud/blacklist/check/{address}`, `/fraud/stats` |
 | Research | `GET /research/charts/{symbol}?metrics=price,sentiment,netflow`, `GET /research/export/{symbol}?format=csv|json`, `POST /research/chat/sessions/{id}/messages`, `/research/chat/quick`, `/research/library`, `/research/insights` |
-| Trading | `GET/POST /trading/orders`, `DELETE /trading/orders/{id}`, `GET /trading/portfolio`, `GET /trading/positions`, `GET /trading/trades`, `GET/POST/DELETE /trading/keys`, `POST /trading/paper/reset` |
+| Trading | `GET/POST /trading/orders`, `DELETE /trading/orders/{id}`, `GET /trading/portfolio`, `GET /trading/positions`, `GET /trading/trades`, `POST /trading/paper/reset` |
+| Wallet | `GET /wallets`, `/wallets/summary`, `/wallets/networks`, `/wallets/{chain}/address`, `/wallets/transactions`, `GET/POST /wallets/withdrawals`, `DELETE /wallets/withdrawals/{id}`, admin `/wallets/admin/withdrawals(/decision, /mark-sent)` |
 | Admin | `GET /admin/overview`, `/admin/health`, `/admin/system/metrics`, `/admin/jobs`, `/admin/models`, `/admin/users`, `/admin/audit-logs(/export)`, `/admin/logs/export`, `POST /admin/alerts/test` |
 | Notifications | `GET /notifications`, `POST /notifications/devices` (FCM token) |
 | Health | `GET /health`, `/health/ready` (Kubernetes/Docker probe), `/health/live`, `/health/detailed` |

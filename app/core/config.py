@@ -160,6 +160,50 @@ class Settings(BaseSettings):
     paper_fee_rate: float = 0.001
     default_exchange: str = "binance"
 
+    # ----------------------------------------------------- wallet (custodial)
+    wallet_enabled: bool = False  # master switch; disables the whole wallet module when false
+    wallet_master_mnemonic: SecretStr | None = None  # BIP39 phrase (12/24 words)
+    wallet_master_seed_hex: SecretStr | None = None  # alternative to the mnemonic (16/32/64 bytes hex)
+    wallet_auto_approve_withdrawals: bool = False  # skip admin review (dev/demo only)
+    wallet_scan_interval_seconds: int = 300  # deposit scanner cadence
+    wallet_scan_lookback_blocks: int = 20  # unused by explorer scans; kept for RPC scanners
+    wallet_max_addresses_per_scan: int = 300  # safety cap on addresses loaded per scan cycle
+    wallet_scan_addresses_per_cycle: int = 10  # addresses actually queried per chain, per cycle
+    wallet_scan_call_delay_ms: int = 300  # pause between explorer calls (rate-limit friendly)
+    wallet_min_withdrawal_usd: float = 0.1  # minimum withdrawal (in the asset's units; ~USD for stablecoins)
+    wallet_withdrawal_fee_usd: float = 1.0  # flat network fee charged on withdrawals
+    wallet_quote_network: str = "ethereum"  # network that receives trading proceeds
+    wallet_networks: str | None = None  # comma list of enabled chain keys; empty/None = all
+    # Per-network RPC overrides (public defaults live in modules/wallets/chains.py)
+    wallet_rpc_url_ethereum: str | None = None
+    wallet_rpc_url_bsc: str | None = None
+    wallet_rpc_url_polygon: str | None = None
+    wallet_rpc_url_arbitrum: str | None = None
+    wallet_rpc_url_optimism: str | None = None
+    wallet_rpc_url_base: str | None = None
+    tron_api_url: str = "https://api.trongrid.io"
+    tron_api_key: SecretStr | None = None
+    tron_fee_limit_sun: int = 40_000_000  # max TRX (in sun) burned per TRC-20 transfer
+    # Hot wallets: receive swept deposits and sign withdrawals. When unset, withdrawals
+    # are signed from the user's own derived deposit key instead (no sweeping).
+    wallet_evm_hot_wallet_private_key: SecretStr | None = None  # 0x… hex; one key for all EVM chains
+    wallet_tron_hot_wallet_private_key: SecretStr | None = None  # hex; TRON hot wallet
+    # Automatic sweeping of user deposit balances into the hot wallet.
+    wallet_auto_sweep: bool = False
+    wallet_sweep_interval_seconds: int = 900
+    wallet_sweep_min_native: float = 0.0001  # skip native sweeps below this amount
+    wallet_sweep_min_token: float = 0.1  # skip token sweeps below this amount (e.g. 0.1 USDT)
+    wallet_sweep_gas_reserve_native: float = 0.002  # keep this much native back for gas
+    # Gas-station: when a user address holds tokens but no native gas, the hot wallet
+    # tops it up (once, then the next cycle sweeps it). Requires a hot wallet.
+    wallet_gas_topup_enabled: bool = True
+    wallet_gas_topup_cooldown_seconds: int = 900
+    wallet_gas_topup_buffer_pct: int = 25  # extra over the estimated gas cost
+    wallet_tron_gas_topup_sun: int = 30_000_000  # 30 TRX topped up to gas a TRC-20 sweep
+    # Hot-wallet gas monitor (log + email admins when a hot wallet runs low)
+    wallet_hot_wallet_alert_enabled: bool = True
+    wallet_hot_wallet_monitor_interval_seconds: int = 3600
+
     # ------------------------------------------------------------ validators
     @field_validator(
         "cors_origins",
@@ -223,6 +267,25 @@ class Settings(BaseSettings):
     @property
     def symbols_with_quote(self) -> list[str]:
         return [f"{symbol}{self.quote_asset}" for symbol in self.tracked_symbols]
+
+    @property
+    def wallet_configured(self) -> bool:
+        """True only when the wallet is switched on *and* a master seed is present."""
+        has_seed = bool(
+            (self.wallet_master_mnemonic and self.wallet_master_mnemonic.get_secret_value().strip())
+            or (self.wallet_master_seed_hex and self.wallet_master_seed_hex.get_secret_value().strip())
+        )
+        return self.wallet_enabled and has_seed
+
+    def wallet_seed(self) -> bytes | None:
+        """Resolve the master seed (BIP39 mnemonic or raw hex); ``None`` when unset."""
+        from app.modules.wallets import hd
+
+        if self.wallet_master_seed_hex is not None and self.wallet_master_seed_hex.get_secret_value().strip():
+            return hd.seed_from_hex(self.wallet_master_seed_hex.get_secret_value())
+        if self.wallet_master_mnemonic is not None and self.wallet_master_mnemonic.get_secret_value().strip():
+            return hd.mnemonic_to_seed(self.wallet_master_mnemonic.get_secret_value())
+        return None
 
     def oauth_redirect_uri(self, provider: str) -> str:
         return f"{self.public_base_url.rstrip('/')}{self.api_v1_prefix}/auth/oauth/{provider}/callback"

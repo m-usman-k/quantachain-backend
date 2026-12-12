@@ -1,4 +1,9 @@
-"""Module 9 - Trading & Order Execution endpoints (all authenticated; users see only their own data)."""
+"""Module 9 - Trading & Order Execution endpoints.
+
+Trading settles against the user's own custodial wallet (``/wallets``): there is
+no exchange API key involved. ``mode=paper`` uses the simulated practice account;
+``mode=live`` uses real wallet funds.
+"""
 
 from __future__ import annotations
 
@@ -11,8 +16,6 @@ from app.core.pagination import Page, Pagination
 from app.core.rate_limit import rate_limited
 from app.modules.trading.models import OrderStatus, TradeMode
 from app.modules.trading.schemas import (
-    ExchangeKeyCreate,
-    ExchangeKeyOut,
     FillOut,
     OrderBookOut,
     OrderCreate,
@@ -23,7 +26,6 @@ from app.modules.trading.schemas import (
     PositionOut,
     TradingCapabilities,
     TradingSummary,
-    UsdtDepositAddressOut,
 )
 from app.modules.trading.service import TradingService
 
@@ -41,7 +43,7 @@ order_limiter = rate_limited(60)
 @router.get(
     "/mode",
     response_model=TradingCapabilities,
-    summary="Trading capabilities (paper always on, live behind a kill switch)",
+    summary="Trading capabilities (paper always on, live funded by the custodial wallet)",
 )
 async def mode(_: CurrentUser, service: Service) -> TradingCapabilities:
     return service.capabilities()
@@ -135,44 +137,3 @@ async def orderbook(
     symbol: str, _: CurrentUser, service: Service, limit: Annotated[int, Query(ge=5, le=100)] = 20
 ) -> OrderBookOut:
     return await service.orderbook(symbol, limit=limit)
-
-
-# ------------------------------------------------------------- exchange keys
-@router.get("/exchange-keys", response_model=list[ExchangeKeyOut])
-async def list_keys(user: CurrentUser, service: Service) -> list[ExchangeKeyOut]:
-    return [ExchangeKeyOut.from_model(c) for c in await service.list_keys(user)]
-
-
-@router.post(
-    "/exchange-keys",
-    response_model=ExchangeKeyOut,
-    status_code=status.HTTP_201_CREATED,
-    summary="Store exchange API keys (encrypted at rest)",
-)
-async def add_key(payload: ExchangeKeyCreate, user: CurrentUser, service: Service) -> ExchangeKeyOut:
-    return ExchangeKeyOut.from_model(await service.add_key(user, payload))
-
-
-@router.post("/exchange-keys/{credential_id}/verify", response_model=ExchangeKeyOut)
-async def verify_key(credential_id: str, user: CurrentUser, service: Service) -> ExchangeKeyOut:
-    return ExchangeKeyOut.from_model(await service.verify_key(user, credential_id))
-
-
-@router.delete("/exchange-keys/{credential_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_key(credential_id: str, user: CurrentUser, service: Service) -> None:
-    await service.delete_key(user, credential_id)
-
-
-@router.get(
-    "/exchange-keys/{credential_id}/deposit-address",
-    response_model=UsdtDepositAddressOut,
-    summary="Fetch a USDT-only deposit address from the connected exchange",
-)
-async def usdt_deposit_address(
-    credential_id: str,
-    user: CurrentUser,
-    service: Service,
-    network: Annotated[str, Query(description="USDT network (TRC20, ERC20, BEP20, SOL, ARBITRUM)")] = "TRC20",
-) -> UsdtDepositAddressOut:
-    data = await service.usdt_deposit_address(user, credential_id, network=network)
-    return UsdtDepositAddressOut(**data)

@@ -33,6 +33,7 @@ from app.core.exceptions import ConflictError
 from app.core.timeutils import utcnow
 from app.modules.market.models import SourceStatus
 from app.modules.market.service import MarketService
+from app.modules.trading.cash import PaperCash, WalletCash
 from app.modules.trading.models import (
     WORKING_STATUSES,
     Order,
@@ -51,6 +52,7 @@ from app.modules.trading.repository import (
     PositionRepository,
     StaleWriteError,
 )
+from app.modules.wallets.service import WalletService
 from app.workers.sources import SourceTracker
 
 logger = structlog.get_logger(__name__)
@@ -88,6 +90,7 @@ class PaperEngine:
         ledger: Ledger | None = None,
         portfolio: PortfolioService | None = None,
         tracker: SourceTracker | None = None,
+        wallet: WalletService | None = None,
     ) -> None:
         self.db = db
         self.settings = settings or get_settings()
@@ -98,6 +101,15 @@ class PaperEngine:
         self.ledger = ledger or Ledger(db, self.settings, self.bus)
         self.portfolio = portfolio or PortfolioService(db, self.settings, self.bus)
         self.tracker = tracker
+        self.paper_cash = PaperCash(self.accounts, self.settings)
+        self.wallet_cash = WalletCash(wallet) if wallet is not None else None
+
+    def _cash_for(self, mode: TradeMode) -> PaperCash | WalletCash:
+        if mode == TradeMode.LIVE:
+            if self.wallet_cash is None:
+                raise ConflictError("Live trading requires the custodial wallet to be configured")
+            return self.wallet_cash
+        return self.paper_cash
 
     @property
     def fee_rate(self) -> float:
@@ -117,11 +129,11 @@ class PaperEngine:
         if order.side == OrderSide.BUY:
             notional = round_quote(quantity * price)
             need = round_quote(notional + self.fee_for(notional))
-            account = await self.account(order.user_id)
-            if account.cash_balance + 1e-9 < need:
+            balance = await self._cash_for(order.mode).balance(order.user_id)
+            if balance + 1e-9 < need:
                 return (
-                    f"Insufficient cash: need {need:,.2f} {account.quote_asset}, "
-                    f"available {account.cash_balance:,.2f} {account.quote_asset}"
+                    f"Insufficient cash: need {need:,.2f} {self.settings.quote_asset}, "
+                    f"available {balance:,.2f} {self.settings.quote_asset}"
                 )
             return None
         position = await self.positions.get_position(order.user_id, order.mode, order.symbol)
@@ -137,7 +149,7 @@ class PaperEngine:
     # ----------------------------------------------------------- lifecycle
     async def place(self, order: Order, last_price: float | None) -> Order:
         """Evaluate a freshly inserted (``new``) paper order. Returns its state after matching."""
-        await self.account(order.user_id)
+        await self._cash_for(order.mode).ensure(order.user_id)
         if order.type == OrderType.MARKET:
             if last_price is None:
                 return await self._reject(order, f"No market price available for {order.symbol}")
@@ -154,7 +166,7 @@ class PaperEngine:
 
     async def evaluate(self, order: Order, price: float) -> Order | None:
         """Advance one working order against ``price``. Returns the order when its state changed."""
-        if order.status not in WORKING_STATUSES or order.mode != TradeMode.PAPER:
+        if order.status not in WORKING_STATUSES:
             return None
         if order.type == OrderType.MARKET:
             return await self._fill(order, price=slipped_price(price, order.side))
@@ -186,10 +198,10 @@ class PaperEngine:
             return await self._fill(order, price=order.price or price) or changed
         return changed
 
-    async def evaluate_open_orders(self, symbol: str, price: float) -> int:
-        """Re-check every working paper order of ``symbol``. Returns the number of fills."""
+    async def evaluate_open_orders(self, symbol: str, price: float, mode: TradeMode = TradeMode.PAPER) -> int:
+        """Re-check every working order of ``symbol`` in ``mode``. Returns the number of fills."""
         fills = 0
-        for order in await self.orders.working(mode=TradeMode.PAPER, symbol=symbol):
+        for order in await self.orders.working(mode=mode, symbol=symbol):
             try:
                 updated = await self.evaluate(order, price)
             except StaleWriteError as exc:
@@ -292,26 +304,27 @@ class PaperEngine:
         if claimed is None:
             return None  # another evaluator filled or canceled it first
 
+        cash = self._cash_for(order.mode)
         if order.side == OrderSide.BUY:
-            account = await self.accounts.adjust(order.user_id, cash_delta=-(notional + fee), fee_delta=fee)
-            if account is None:
+            ok = await cash.adjust(order.user_id, cash_delta=-(notional + fee), fee_delta=fee)
+            if not ok:
                 return await self._unfill(claimed, "Insufficient cash at fill time")
             _, realized = await self.ledger.apply_position(claimed, quantity, price, fee)
         else:
             position, realized = await self.ledger.apply_position(claimed, quantity, price, fee)
             if position is None:
                 return await self._unfill(claimed, "Insufficient position at fill time")
-            await self.accounts.adjust(
+            await cash.adjust(
                 order.user_id,
                 cash_delta=notional - fee,
                 realized_delta=realized,
                 fee_delta=fee,
-                require_cash=False,
+                require=False,
             )
 
         fill = await self.ledger.insert_fill(claimed, quantity, price, fee, realized)
         self.ledger.publish_order(claimed)
-        await self.portfolio.publish(order.user_id, TradeMode.PAPER)
+        await self.portfolio.publish(order.user_id, order.mode)
         await self.ledger.notify_fill(claimed, fill)
         self._track_fill()
         logger.info(
@@ -341,18 +354,21 @@ class PaperMatcher:
         *,
         tracker: SourceTracker | None = None,
         bus: EventBus | None = None,
+        wallet: WalletService | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.bus = bus or event_bus
         self.tracker = tracker
-        self.engine = PaperEngine(db, self.settings, bus=self.bus, tracker=tracker)
+        self.engine = PaperEngine(db, self.settings, bus=self.bus, tracker=tracker, wallet=wallet)
         self.market = MarketService(db, self.settings)
         self._symbols: set[str] = set()
         self._symbols_at = 0.0
 
     async def symbols(self, *, force: bool = False) -> set[str]:
         if force or time.monotonic() - self._symbols_at > SYMBOL_CACHE_SECONDS:
-            self._symbols = await self.engine.orders.working_symbols(TradeMode.PAPER)
+            paper = await self.engine.orders.working_symbols(TradeMode.PAPER)
+            live = await self.engine.orders.working_symbols(TradeMode.LIVE)
+            self._symbols = paper | live
             self._symbols_at = time.monotonic()
         return self._symbols
 
@@ -369,7 +385,8 @@ class PaperMatcher:
             return 0
         if symbol not in await self.symbols():
             return 0
-        fills = await self.engine.evaluate_open_orders(symbol, float(price))
+        fills = await self.engine.evaluate_open_orders(symbol, float(price), TradeMode.PAPER)
+        fills += await self.engine.evaluate_open_orders(symbol, float(price), TradeMode.LIVE)
         if fills:
             self.invalidate()
         return fills
@@ -407,7 +424,8 @@ class PaperMatcher:
             if price is None:
                 continue
             evaluated += 1
-            fills += await self.engine.evaluate_open_orders(symbol, price)
+            fills += await self.engine.evaluate_open_orders(symbol, price, TradeMode.PAPER)
+            fills += await self.engine.evaluate_open_orders(symbol, price, TradeMode.LIVE)
         if fills:
             self.invalidate()
         return {"symbols": len(symbols), "evaluated": evaluated, "fills": fills}

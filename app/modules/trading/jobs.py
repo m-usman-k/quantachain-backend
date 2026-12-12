@@ -1,10 +1,10 @@
-"""Module 9 background work: paper matching, portfolio snapshots and live order sync."""
+"""Module 9 background work: order matching (paper + wallet) and portfolio snapshots."""
 
 from __future__ import annotations
 
 from app.modules.trading.paper import SOURCE_NAME, PaperMatcher
 from app.modules.trading.portfolio import PortfolioService
-from app.modules.trading.service import LiveExecutor, TradingService
+from app.modules.wallets.service import WalletService
 from app.workers.runtime import WorkerRuntime
 from app.workers.scheduler import JobSpec
 
@@ -13,12 +13,13 @@ def register(runtime: WorkerRuntime) -> None:
     settings = runtime.settings
     runtime.tracker.register(
         SOURCE_NAME,
-        label="Paper Trading Engine",
+        label="Trading Engine",
         kind="engine",
         engine="Trade Execution",
-        description="Matches paper orders against live prices",
+        description="Matches paper and wallet-funded orders against live prices",
     )
-    matcher = PaperMatcher(runtime.db, settings, tracker=runtime.tracker, bus=runtime.bus)
+    wallet = WalletService(runtime.db, settings)
+    matcher = PaperMatcher(runtime.db, settings, tracker=runtime.tracker, bus=runtime.bus, wallet=wallet)
     portfolio = PortfolioService(runtime.db, settings, runtime.bus)
 
     runtime.add_stream("paper_matcher", matcher.run, module="trading")
@@ -28,7 +29,7 @@ def register(runtime: WorkerRuntime) -> None:
             interval_seconds=15,
             func=matcher.sweep,
             module="trading",
-            description="Safety sweep of working paper orders against the latest prices",
+            description="Safety sweep of working orders against the latest prices",
             run_on_start=False,
             timeout_seconds=60,
         )
@@ -44,17 +45,3 @@ def register(runtime: WorkerRuntime) -> None:
             timeout_seconds=120,
         )
     )
-
-    if settings.live_trading_enabled:
-        executor = LiveExecutor(TradingService(runtime.db, settings, bus=runtime.bus))
-        runtime.add_job(
-            JobSpec(
-                "live_order_sync",
-                interval_seconds=30,
-                func=executor.sync,
-                module="trading",
-                description="Reconcile open live orders with the exchange",
-                run_on_start=False,
-                timeout_seconds=120,
-            )
-        )
