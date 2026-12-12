@@ -11,12 +11,19 @@ from pymongo.errors import DuplicateKeyError
 
 from app.core.config import Settings, get_settings
 from app.core.events import EventBus, event_bus
-from app.core.exceptions import AppError, ConflictError, FeatureDisabledError, NotFoundError, ValidationFailedError
+from app.core.exceptions import (
+    AppError,
+    ConflictError,
+    FeatureDisabledError,
+    ForbiddenError,
+    NotFoundError,
+    ValidationFailedError,
+)
 from app.core.pagination import PageParams
 from app.core.security import SecretBox
 from app.core.timeutils import utcnow
 from app.integrations.binance import BinanceClient
-from app.modules.auth.models import User
+from app.modules.auth.models import KycStatus, User
 from app.modules.market.repository import AssetRepository
 from app.modules.market.service import MarketService
 from app.modules.trading.exchange import SUPPORTED_EXCHANGES, CcxtAdapter
@@ -79,10 +86,17 @@ class TradingService:
         self.engine = PaperEngine(db, self.settings, bus=self.bus, ledger=self.ledger, portfolio=self.portfolio)
         self.secrets = SecretBox(self.settings.fernet_key)
 
+    def _require_kyc(self, user: User) -> None:
+        if user.kyc_status != KycStatus.APPROVED:
+            raise ForbiddenError(
+                "KYC verification is required before live trading actions. Complete Identity Verification in Settings."
+            )
+
     # ------------------------------------------------------------ capabilities
     def capabilities(self) -> TradingCapabilities:
         return TradingCapabilities(
             live_enabled=self.settings.live_trading_enabled,
+            kyc_required_for_live=True,
             supported_exchanges=list(SUPPORTED_EXCHANGES),
             default_exchange=self.settings.default_exchange,
             quote_asset=self.settings.quote_asset,
@@ -129,6 +143,7 @@ class TradingService:
             raise ValidationFailedError("Market orders take neither price nor stop_price")
         exchange = payload.exchange or self.settings.default_exchange
         if payload.mode == TradeMode.LIVE:
+            self._require_kyc(user)
             if not self.settings.live_trading_enabled:
                 raise FeatureDisabledError("Live trading is disabled on this server (LIVE_TRADING_ENABLED=false)")
             if await self.credentials.get_for_exchange(user_id, exchange) is None:
@@ -295,6 +310,7 @@ class TradingService:
         return await self.credentials.for_user(user.id or "")
 
     async def add_key(self, user: User, payload: ExchangeKeyCreate) -> ExchangeCredential:
+        self._require_kyc(user)
         if payload.exchange not in SUPPORTED_EXCHANGES:
             raise ValidationFailedError(
                 f"Unsupported exchange '{payload.exchange}'. Supported: {', '.join(SUPPORTED_EXCHANGES)}"
@@ -320,6 +336,7 @@ class TradingService:
         return credential
 
     async def verify_key(self, user: User, credential_id: str) -> ExchangeCredential:
+        self._require_kyc(user)
         credential = await self.credentials.get_for_user(user.id or "", credential_id)
         if credential is None:
             raise NotFoundError("Exchange key not found")
@@ -345,6 +362,7 @@ class TradingService:
         await self.credentials.delete(credential_id)
 
     async def usdt_deposit_address(self, user: User, credential_id: str, network: str = "TRC20") -> dict[str, Any]:
+        self._require_kyc(user)
         allowed = {"TRC20", "ERC20", "BEP20", "SOL", "MATIC", "ARBITRUM", "OPTIMISM"}
         net = network.strip().upper()
         if net not in allowed:

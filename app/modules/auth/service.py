@@ -40,6 +40,8 @@ from app.modules.auth import oauth
 from app.modules.auth.models import (
     ApiKey,
     AuditOutcome,
+    KycStatus,
+    KycSubmission,
     OAuthAccount,
     RefreshToken,
     Role,
@@ -49,6 +51,7 @@ from app.modules.auth.models import (
 from app.modules.auth.repository import (
     ApiKeyRepository,
     AuditLogRepository,
+    KycRepository,
     RefreshTokenRepository,
     UserRepository,
 )
@@ -56,6 +59,9 @@ from app.modules.auth.schemas import (
     ApiKeyCreatedResponse,
     ApiKeyCreateRequest,
     AuthResponse,
+    KycStatusResponse,
+    KycSubmissionPublic,
+    KycSubmitRequest,
     MFASetupResponse,
     TokenPair,
     UserPublic,
@@ -87,6 +93,7 @@ class AuthService:
         self.refresh_tokens = RefreshTokenRepository(db)
         self.audit = AuditLogRepository(db)
         self.api_keys = ApiKeyRepository(db)
+        self.kyc = KycRepository(db)
         self.secrets = SecretBox(self.settings.fernet_key)
 
     # ------------------------------------------------------------- audit
@@ -552,6 +559,67 @@ class AuthService:
             raise NotFoundError("API key not found")
         await self.api_keys.update(key_id, {"revoked_at": utcnow()})
         await self.record("apikey.revoked", resource="api_key", actor=user, resource_id=key_id)
+
+    # --------------------------------------------------------------- KYC
+    async def get_kyc_status(self, user: User) -> KycStatusResponse:
+        latest = await self.kyc.latest_for_user(user.id or "")
+        return KycStatusResponse(
+            kyc_status=user.kyc_status,
+            kyc_verified_at=user.kyc_verified_at,
+            latest_submission=KycSubmissionPublic.from_model(latest) if latest else None,
+        )
+
+    async def submit_kyc(self, user: User, payload: KycSubmitRequest) -> KycSubmission:
+        if user.kyc_status == KycStatus.APPROVED:
+            raise ConflictError("Your identity is already verified.")
+        if await self.kyc.has_pending(user.id or ""):
+            raise ConflictError("You already have a KYC submission pending admin review.")
+        sub = KycSubmission(
+            user_id=user.id or "",
+            user_email=user.email,
+            status=KycStatus.PENDING,
+            legal_full_name=payload.legal_full_name.strip(),
+            date_of_birth=payload.date_of_birth.strip(),
+            nationality=payload.nationality.strip(),
+            country_of_residence=payload.country_of_residence.strip(),
+            address_line=payload.address_line.strip(),
+            city=payload.city.strip(),
+            postal_code=payload.postal_code.strip(),
+            id_type=payload.id_type,
+            id_number=payload.id_number.strip(),
+            id_front_data=payload.id_front_data,
+            id_back_data=payload.id_back_data,
+            selfie_data=payload.selfie_data,
+            source_of_funds=payload.source_of_funds.strip(),
+            submitted_at=utcnow(),
+        )
+        sub = await self.kyc.insert(sub)
+        await self.users.update(user.id or "", {"kyc_status": str(KycStatus.PENDING), "kyc_verified_at": None})
+        await self.record(
+            "kyc.submitted",
+            resource="kyc_submission",
+            actor=user,
+            resource_id=sub.id,
+            id_type=sub.id_type,
+            country=sub.country_of_residence,
+        )
+        try:
+            from app.modules.notifications.service import NotificationService
+
+            notif = NotificationService(self.db, self.settings)
+            admins = await self.users.find({"role": str(Role.ADMIN), "is_active": True})
+            for admin in admins:
+                if admin.id:
+                    await notif.notify_user(
+                        admin.id,
+                        title="New KYC submission awaiting review",
+                        body=f"{user.email} ({sub.legal_full_name}) submitted {sub.id_type} for verification.",
+                        category="system",
+                        data={"submission_id": sub.id or "", "user_email": user.email},
+                    )
+        except Exception as exc:
+            logger.warning("kyc_admin_notify_failed", error=str(exc))
+        return sub
 
 
 __all__ = ["AuthService", "RequestMeta"]

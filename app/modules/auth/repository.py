@@ -12,7 +12,7 @@ from app.core.security import sha256_hex
 from app.core.timeutils import utcnow
 from app.db.collections import Collections
 from app.db.repository import Repository
-from app.modules.auth.models import ApiKey, AuditLog, AuditOutcome, RefreshToken, User
+from app.modules.auth.models import ApiKey, AuditLog, AuditOutcome, KycStatus, KycSubmission, RefreshToken, User
 
 GENESIS_HASH = "0" * 64
 
@@ -204,10 +204,23 @@ class ApiKeyRepository(Repository[ApiKey]):
         return result.modified_count
 
 
+class KycRepository(Repository[KycSubmission]):
+    collection_name = Collections.KYC_SUBMISSIONS
+    model = KycSubmission
+    not_found_message = "KYC submission not found"
+
+    async def latest_for_user(self, user_id: str) -> KycSubmission | None:
+        return await self.find_one({"user_id": user_id}, sort=[("submitted_at", DESCENDING)])
+
+    async def has_pending(self, user_id: str) -> bool:
+        return await self.exists({"user_id": user_id, "status": str(KycStatus.PENDING)})
+
+
 __all__ = [
     "GENESIS_HASH",
     "ApiKeyRepository",
     "AuditLogRepository",
+    "KycRepository",
     "RefreshTokenRepository",
     "UserRepository",
 ]

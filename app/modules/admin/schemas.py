@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.modules.auth.models import Role
+from app.modules.auth.models import KycStatus, Role
 
 
 class SystemMetricsOut(BaseModel):
@@ -92,6 +92,8 @@ class UserAdminOut(BaseModel):
     role: Role
     is_active: bool
     is_verified: bool
+    kyc_status: KycStatus = KycStatus.NOT_SUBMITTED
+    kyc_verified_at: datetime | None = None
     mfa_enabled: bool
     oauth_providers: list[str]
     api_keys: int
@@ -202,6 +204,79 @@ class AlertConfigOut(BaseModel):
 class AlertTestOut(BaseModel):
     email_sent: bool
     admins_notified: int
+
+
+class KycReviewRequest(BaseModel):
+    decision: Literal["approved", "rejected"]
+    review_notes: str | None = Field(default=None, max_length=1000)
+    rejection_reason: str | None = Field(default=None, max_length=500)
+
+
+class KycSubmissionAdminOut(BaseModel):
+    id: str
+    user_id: str
+    user_email: str
+    status: KycStatus
+    legal_full_name: str
+    date_of_birth: str
+    nationality: str
+    country_of_residence: str
+    address_line: str
+    city: str
+    postal_code: str
+    id_type: str
+    id_number: str
+    id_front_data: str | None = None
+    id_back_data: str | None = None
+    selfie_data: str | None = None
+    source_of_funds: str
+    submitted_at: datetime
+    reviewed_at: datetime | None = None
+    reviewed_by: str | None = None
+    reviewer_email: str | None = None
+    review_notes: str | None = None
+    rejection_reason: str | None = None
+
+
+class DatasetCollectionInfo(BaseModel):
+    name: str
+    count: int
+    is_timeseries: bool = False
+    sample_fields: list[str] = Field(default_factory=list)
+
+
+class DatasetPageOut(BaseModel):
+    collection: str
+    items: list[dict[str, Any]]
+    total: int
+    page: int
+    page_size: int
+    pages: int
+    fields: list[str] = Field(default_factory=list)
+
+
+class LiveFeedItem(BaseModel):
+    id: str
+    platform: str
+    source_name: str
+    title: str
+    summary: str | None = None
+    url: str | None = None
+    author: str | None = None
+    symbols: list[str] = Field(default_factory=list)
+    sentiment_label: str | None = None
+    sentiment_score: float | None = None
+    published_at: datetime
+    community: str | None = None
+    score: int | None = None
+    comments: int | None = None
+
+
+class LiveFeedResponse(BaseModel):
+    items: list[LiveFeedItem]
+    platform_counts_24h: dict[str, int]
+    sources: list[dict[str, Any]]
+    generated_at: datetime
 
 
 __all__ = [name for name in globals() if name[0].isupper()]

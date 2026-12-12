@@ -21,6 +21,9 @@ from app.modules.auth.schemas import (
     AuthResponse,
     DeleteAccountRequest,
     ForgotPasswordRequest,
+    KycStatusResponse,
+    KycSubmissionPublic,
+    KycSubmitRequest,
     LoginRequest,
     LogoutRequest,
     MFACodeRequest,
@@ -262,3 +265,19 @@ async def revoke_api_key(key_id: str, user: CurrentUser, service: Service) -> No
 async def my_audit(user: CurrentUser, service: Service, page: Pagination) -> Page[AuditLogPublic]:
     items, total = await service.audit.paginate({"actor_id": user.id}, page, sort=[("seq", -1)])
     return Page.build([AuditLogPublic(**i.model_dump()) for i in items], total, page)
+
+
+# --------------------------------------------------------------------- KYC
+@router.get("/kyc/status", response_model=KycStatusResponse, summary="Current user KYC status and latest submission")
+async def kyc_status(user: CurrentUser, service: Service) -> KycStatusResponse:
+    return await service.get_kyc_status(user)
+
+
+@router.post(
+    "/kyc/submit",
+    response_model=KycSubmissionPublic,
+    status_code=status.HTTP_201_CREATED,
+    summary="Submit identity verification documents for admin review",
+)
+async def kyc_submit(payload: KycSubmitRequest, user: CurrentUser, service: Service) -> KycSubmissionPublic:
+    return KycSubmissionPublic.from_model(await service.submit_kyc(user, payload))

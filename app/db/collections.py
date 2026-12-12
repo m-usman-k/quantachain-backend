@@ -25,6 +25,7 @@ class Collections:
     REFRESH_TOKENS = "refresh_tokens"
     AUDIT_LOGS = "audit_logs"
     API_KEYS = "api_keys"
+    KYC_SUBMISSIONS = "kyc_submissions"
     # notifications
     DEVICE_TOKENS = "device_tokens"
     NOTIFICATIONS = "notifications"
@@ -115,6 +116,10 @@ REGULAR_INDEXES: dict[str, list[IndexModel]] = {
     Collections.API_KEYS: [
         _idx(("key_hash", ASCENDING), unique=True),
         _idx(("user_id", ASCENDING)),
+    ],
+    Collections.KYC_SUBMISSIONS: [
+        _idx(("user_id", ASCENDING), ("created_at", DESCENDING)),
+        _idx(("status", ASCENDING), ("submitted_at", DESCENDING)),
     ],
     Collections.DEVICE_TOKENS: [
         _idx(("token", ASCENDING), unique=True),

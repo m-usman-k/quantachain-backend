@@ -21,6 +21,7 @@ class Topics:
     CANDLE = "market.candle"
     MARKET_OVERVIEW = "market.overview"
     NEWS = "market.news"
+    SOCIAL = "social"
     INGESTION_LOG = "ingestion.log"
     WHALE_TRANSFER = "onchain.whale"
     SENTIMENT = "sentiment.update"

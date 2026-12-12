@@ -17,8 +17,13 @@ from app.modules.admin.schemas import (
     AlertConfigOut,
     AlertTestOut,
     AuditLogAdminOut,
+    DatasetCollectionInfo,
+    DatasetPageOut,
     HealthDashboard,
     JobOut,
+    KycReviewRequest,
+    KycSubmissionAdminOut,
+    LiveFeedResponse,
     LogRecordOut,
     MetricPoint,
     ModelControlOut,
@@ -30,7 +35,7 @@ from app.modules.admin.schemas import (
     UserAdminUpdate,
 )
 from app.modules.admin.service import AdminService
-from app.modules.auth.models import Role
+from app.modules.auth.models import KycStatus, Role
 from app.modules.auth.schemas import AuditChainVerification
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -264,3 +269,88 @@ async def test_alert(request: Request, db: DB, settings: SettingsDep, admin: Adm
 def _mask_email(email: str) -> str:
     name, _, domain = email.partition("@")
     return f"{name[:2]}***@{domain}" if domain else "***"
+
+
+# --------------------------------------------------------------------- KYC
+@router.get("/kyc", response_model=Page[KycSubmissionAdminOut], summary="List KYC submissions for admin review")
+async def list_kyc(
+    service: Service,
+    page: Pagination,
+    status_: Annotated[KycStatus | None, Query(alias="status")] = None,
+    q: Annotated[str | None, Query()] = None,
+) -> Page[KycSubmissionAdminOut]:
+    items, total = await service.list_kyc(page, status_filter=status_, query=q)
+    return Page.build(items, total, page)
+
+
+@router.get("/kyc/{submission_id}", response_model=KycSubmissionAdminOut, summary="Full KYC submission with documents")
+async def get_kyc(submission_id: str, service: Service) -> KycSubmissionAdminOut:
+    return await service.get_kyc(submission_id)
+
+
+@router.post("/kyc/{submission_id}/review", response_model=KycSubmissionAdminOut, summary="Approve or reject KYC submission")
+async def review_kyc(submission_id: str, payload: KycReviewRequest, service: Service) -> KycSubmissionAdminOut:
+    return await service.review_kyc(
+        submission_id,
+        decision=payload.decision,
+        review_notes=payload.review_notes,
+        rejection_reason=payload.rejection_reason,
+    )
+
+
+# --------------------------------------------------------- Dataset Explorer
+@router.get("/dataset/collections", response_model=list[DatasetCollectionInfo], summary="List all MongoDB collections and counts")
+async def dataset_collections(service: Service) -> list[DatasetCollectionInfo]:
+    return await service.dataset_collections()
+
+
+@router.get("/dataset/{collection}", response_model=DatasetPageOut, summary="Traverse and filter any collection (secrets redacted)")
+async def dataset_rows(
+    collection: str,
+    service: Service,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 25,
+    q: Annotated[str | None, Query()] = None,
+    sort_by: Annotated[str | None, Query()] = None,
+    sort_dir: Annotated[str, Query(pattern="^(asc|desc)$")] = "desc",
+    filter_field: Annotated[str | None, Query()] = None,
+    filter_value: Annotated[str | None, Query()] = None,
+) -> DatasetPageOut:
+    return await service.dataset_query(
+        collection,
+        page=page,
+        page_size=page_size,
+        q=q,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+        filter_field=filter_field,
+        filter_value=filter_value,
+    )
+
+
+@router.get("/dataset/{collection}/export", summary="Export collection slice as redacted JSON or CSV")
+async def dataset_export(
+    collection: str,
+    service: Service,
+    format: Annotated[str, Query(pattern="^(json|csv)$")] = "json",
+    limit: Annotated[int, Query(ge=1, le=2000)] = 1000,
+) -> Response:
+    content = await service.dataset_export(collection, fmt=format, limit=limit)
+    media = "application/json" if format == "json" else "text/csv"
+    return Response(
+        content,
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{collection}.{format}"'},
+    )
+
+
+# --------------------------------------------------------------- Live Feeds
+@router.get("/feeds/live", response_model=LiveFeedResponse, summary="Unified live feed from RSS, NewsAPI, Reddit, X and Bluesky")
+async def live_feeds(
+    service: Service,
+    platform: Annotated[str | None, Query()] = None,
+    symbol: Annotated[str | None, Query()] = None,
+    q: Annotated[str | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> LiveFeedResponse:
+    return await service.live_feeds(platform=platform, symbol=symbol, q=q, limit=limit)

@@ -17,6 +17,13 @@ class Role(StrEnum):
     USER = "user"
 
 
+class KycStatus(StrEnum):
+    NOT_SUBMITTED = "not_submitted"
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+
+
 class OAuthAccount(BaseModel):
     provider: str
     provider_user_id: str
@@ -57,6 +64,8 @@ class User(Document):
     role: Role = Role.USER
     is_active: bool = True
     is_verified: bool = False
+    kyc_status: KycStatus = KycStatus.NOT_SUBMITTED
+    kyc_verified_at: datetime | None = None
     oauth_accounts: list[OAuthAccount] = Field(default_factory=list)
     mfa: MFASettings = Field(default_factory=MFASettings)
     preferences: UserPreferences = Field(default_factory=UserPreferences)
@@ -122,10 +131,37 @@ class ApiKey(Document):
         return self.expires_at is not None and self.expires_at <= utcnow()
 
 
+class KycSubmission(Document):
+    user_id: str
+    user_email: str
+    status: KycStatus = KycStatus.PENDING
+    legal_full_name: str
+    date_of_birth: str
+    nationality: str
+    country_of_residence: str
+    address_line: str
+    city: str
+    postal_code: str
+    id_type: str  # passport | national_id | drivers_license
+    id_number: str
+    id_front_data: str
+    id_back_data: str | None = None
+    selfie_data: str
+    source_of_funds: str
+    submitted_at: datetime = Field(default_factory=utcnow)
+    reviewed_at: datetime | None = None
+    reviewed_by: str | None = None
+    reviewer_email: str | None = None
+    review_notes: str | None = None
+    rejection_reason: str | None = None
+
+
 __all__ = [
     "ApiKey",
     "AuditLog",
     "AuditOutcome",
+    "KycStatus",
+    "KycSubmission",
     "MFASettings",
     "NotificationPreferences",
     "OAuthAccount",

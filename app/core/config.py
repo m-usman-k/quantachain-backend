@@ -95,6 +95,10 @@ class Settings(BaseSettings):
     ]
     reddit_enabled: bool = True
     reddit_subreddits: CsvList = ["CryptoCurrency", "Bitcoin", "ethereum", "CryptoMarkets"]
+    x_enabled: bool = True
+    x_bearer_token: SecretStr | None = None
+    x_accounts: CsvList = ["WatcherGuru", "Cointelegraph", "CoinDesk", "whale_alert", "tier10k"]
+    x_rss_bridges: CsvList = ["https://nitter.poast.org", "https://nitter.privacydev.net", "https://xcancel.com"]
     social_poll_seconds: int = 300
 
     # --------------------------------------------------------- on-chain (M3)
@@ -162,6 +166,8 @@ class Settings(BaseSettings):
         "tracked_symbols",
         "rss_feeds",
         "reddit_subreddits",
+        "x_accounts",
+        "x_rss_bridges",
         "evm_rpc_urls",
         "evm_public_rpc_urls",
         "prediction_horizons",

@@ -25,11 +25,13 @@ from app.core.timeutils import from_ms, utcnow
 from app.integrations.binance import BinanceClient, BinanceStream, Kline, Tick
 from app.integrations.coingecko import CoinGeckoClient, FearGreedClient
 from app.integrations.news import (
+    BlueskyClient,
     NewsApiClient,
     RawArticle,
     RawSocialPost,
     RedditClient,
     RssClient,
+    XClient,
     content_hash,
     url_hash,
 )
@@ -82,7 +84,13 @@ SOURCE_DEFS: dict[str, dict[str, str]] = {
         "label": "Reddit Stream",
         "kind": "rest",
         "engine": "Social Sentiment",
-        "description": "New posts from crypto subreddits",
+        "description": "New posts from crypto subreddits (JSON with RSS fallback)",
+    },
+    "x_stream": {
+        "label": "X & Social Streams",
+        "kind": "rss",
+        "engine": "Social Sentiment",
+        "description": "X/Twitter feeds and Bluesky public crypto stream",
     },
 }
 
@@ -105,6 +113,8 @@ class MarketIngestion:
         self.newsapi = NewsApiClient(self.settings)
         self.rss = RssClient()
         self.reddit = RedditClient()
+        self.x_client = XClient(self.settings)
+        self.bluesky = BlueskyClient()
         self.assets = AssetRepository(db)
         self.candles = CandleRepository(db)
         self.ticks = TickRepository(db)
@@ -127,6 +137,8 @@ class MarketIngestion:
                 enabled = self.newsapi.configured
             elif name == "reddit":
                 enabled = self.settings.reddit_enabled
+            elif name == "x_stream":
+                enabled = self.settings.x_enabled
             self.tracker.register(name, enabled=enabled, **meta)
 
     # ---------------------------------------------------------------- utils
@@ -419,34 +431,86 @@ class MarketIngestion:
 
     # -------------------------------------------------------------- social
     async def poll_social(self) -> dict[str, Any]:
-        name = "reddit"
-        if not self.tracker.enabled(name):
-            return {"skipped": "disabled"}
         detector = await self.detector()
-        summary: dict[str, Any] = {"new": 0, "duplicates": 0, "fetched": 0}
-        failures = 0
-        for subreddit in self.settings.reddit_subreddits:
+        summary: dict[str, Any] = {"new": 0, "duplicates": 0, "fetched": 0, "platforms": {}}
+
+        if self.tracker.enabled("reddit"):
+            failures = 0
+            reddit_new = 0
+            reddit_fetched = 0
+            for subreddit in self.settings.reddit_subreddits:
+                started = time.perf_counter()
+                try:
+                    posts = await self.reddit.new_posts(subreddit, limit=50)
+                except ExternalServiceError as exc:
+                    failures += 1
+                    logger.warning("reddit_fetch_failed", subreddit=subreddit, error=str(exc))
+                    continue
+                self.tracker.event("reddit", count=max(len(posts), 1), latency_ms=(time.perf_counter() - started) * 1000)
+                reddit_fetched += len(posts)
+                summary["fetched"] += len(posts)
+                for post in posts:
+                    if await self._store_social(post, detector):
+                        reddit_new += 1
+                        summary["new"] += 1
+                    else:
+                        summary["duplicates"] += 1
+            summary["platforms"]["reddit"] = {"fetched": reddit_fetched, "new": reddit_new}
+            if failures == len(self.settings.reddit_subreddits):
+                self.tracker.error("reddit", "All subreddit fetches failed (JSON and RSS)")
+            else:
+                self.tracker.set_status("reddit", SourceStatus.DEGRADED if failures else SourceStatus.ACTIVE)
+
+        if self.tracker.enabled("x_stream"):
+            x_fetched = 0
+            x_new = 0
+            bsky_fetched = 0
+            bsky_new = 0
+            stream_errors = 0
+
             started = time.perf_counter()
             try:
-                posts = await self.reddit.new_posts(subreddit, limit=50)
+                x_posts = await self.x_client.fetch_posts(limit=30)
+                x_fetched = len(x_posts)
+                summary["fetched"] += x_fetched
+                self.tracker.event("x_stream", count=max(x_fetched, 1), latency_ms=(time.perf_counter() - started) * 1000)
+                for post in x_posts:
+                    if await self._store_social(post, detector):
+                        x_new += 1
+                        summary["new"] += 1
+                    else:
+                        summary["duplicates"] += 1
             except ExternalServiceError as exc:
-                failures += 1
-                logger.warning("reddit_fetch_failed", subreddit=subreddit, error=str(exc))
-                continue
-            self.tracker.event(name, count=max(len(posts), 1), latency_ms=(time.perf_counter() - started) * 1000)
-            summary["fetched"] += len(posts)
-            for post in posts:
-                if await self._store_social(post, detector):
-                    summary["new"] += 1
-                else:
-                    summary["duplicates"] += 1
-        if failures == len(self.settings.reddit_subreddits):
-            self.tracker.error(name, "All subreddit fetches failed")
-        else:
-            self.tracker.set_status(name, SourceStatus.DEGRADED if failures else SourceStatus.ACTIVE)
+                stream_errors += 1
+                logger.warning("x_fetch_failed", error=str(exc))
+
+            started = time.perf_counter()
+            try:
+                b_posts = await self.bluesky.search_crypto(limit=30)
+                bsky_fetched = len(b_posts)
+                summary["fetched"] += bsky_fetched
+                self.tracker.event("x_stream", count=max(bsky_fetched, 1), latency_ms=(time.perf_counter() - started) * 1000)
+                for post in b_posts:
+                    if await self._store_social(post, detector):
+                        bsky_new += 1
+                        summary["new"] += 1
+                    else:
+                        summary["duplicates"] += 1
+            except ExternalServiceError as exc:
+                stream_errors += 1
+                logger.warning("bluesky_fetch_failed", error=str(exc))
+
+            summary["platforms"]["x"] = {"fetched": x_fetched, "new": x_new}
+            summary["platforms"]["bluesky"] = {"fetched": bsky_fetched, "new": bsky_new}
+            if stream_errors == 2:
+                self.tracker.error("x_stream", "X and Bluesky fetches failed")
+            else:
+                self.tracker.set_status("x_stream", SourceStatus.ACTIVE if (x_fetched or bsky_fetched) else SourceStatus.DEGRADED)
+
         if summary["new"]:
             await self.tracker.log(
-                name, f"Ingested {summary['new']} social posts ({summary['duplicates']} duplicates skipped)"
+                "x_stream" if summary["platforms"].get("bluesky", {}).get("new") else "reddit",
+                f"Ingested {summary['new']} social posts ({summary['duplicates']} duplicates skipped)",
             )
         return summary
 
@@ -469,7 +533,20 @@ class MarketIngestion:
             symbols=detector.detect(post.title, post.text),
             extra=post.extra,
         )
-        return await self.social.insert_if_new(doc)
+        inserted = await self.social.insert_if_new(doc)
+        if inserted:
+            self.bus.publish(
+                Topics.SOCIAL,
+                {
+                    "id": doc.id,
+                    "platform": doc.platform,
+                    "title": doc.title,
+                    "author": doc.author,
+                    "symbols": doc.symbols,
+                    "posted_at": doc.posted_at.isoformat(),
+                },
+            )
+        return inserted
 
     # ------------------------------------------------------------ candles
     async def backfill_candles(self) -> dict[str, Any]:

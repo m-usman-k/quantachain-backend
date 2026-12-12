@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
-from app.modules.auth.models import Role, User, UserPreferences
+from app.modules.auth.models import KycStatus, KycSubmission, Role, User, UserPreferences
 
 
 class RegisterRequest(BaseModel):
@@ -36,6 +36,8 @@ class UserPublic(BaseModel):
     role: Role
     is_active: bool
     is_verified: bool
+    kyc_status: KycStatus = KycStatus.NOT_SUBMITTED
+    kyc_verified_at: datetime | None = None
     mfa_enabled: bool
     oauth_providers: list[str]
     preferences: UserPreferences
@@ -52,6 +54,8 @@ class UserPublic(BaseModel):
             role=user.role,
             is_active=user.is_active,
             is_verified=user.is_verified,
+            kyc_status=user.kyc_status,
+            kyc_verified_at=user.kyc_verified_at,
             mfa_enabled=user.mfa.enabled,
             oauth_providers=user.oauth_providers,
             preferences=user.preferences,
@@ -203,6 +207,68 @@ class PasswordRecoveryOut(BaseModel):
 class DeleteAccountRequest(BaseModel):
     password: str | None = None
     confirm: bool = True
+
+
+class KycSubmitRequest(BaseModel):
+    legal_full_name: str = Field(min_length=2, max_length=150)
+    date_of_birth: str = Field(min_length=8, max_length=20, description="YYYY-MM-DD")
+    nationality: str = Field(min_length=2, max_length=80)
+    country_of_residence: str = Field(min_length=2, max_length=80)
+    address_line: str = Field(min_length=4, max_length=250)
+    city: str = Field(min_length=2, max_length=100)
+    postal_code: str = Field(min_length=2, max_length=32)
+    id_type: Literal["passport", "national_id", "drivers_license"]
+    id_number: str = Field(min_length=4, max_length=64)
+    id_front_data: str = Field(min_length=20, max_length=4_200_000)
+    id_back_data: str | None = Field(default=None, max_length=4_200_000)
+    selfie_data: str = Field(min_length=20, max_length=4_200_000)
+    source_of_funds: str = Field(min_length=2, max_length=120)
+
+
+class KycSubmissionPublic(BaseModel):
+    id: str
+    status: KycStatus
+    legal_full_name: str
+    date_of_birth: str
+    nationality: str
+    country_of_residence: str
+    address_line: str
+    city: str
+    postal_code: str
+    id_type: str
+    id_number: str
+    source_of_funds: str
+    submitted_at: datetime
+    reviewed_at: datetime | None
+    review_notes: str | None
+    rejection_reason: str | None
+
+    @classmethod
+    def from_model(cls, sub: KycSubmission) -> KycSubmissionPublic:
+        return cls(
+            id=sub.id or "",
+            status=sub.status,
+            legal_full_name=sub.legal_full_name,
+            date_of_birth=sub.date_of_birth,
+            nationality=sub.nationality,
+            country_of_residence=sub.country_of_residence,
+            address_line=sub.address_line,
+            city=sub.city,
+            postal_code=sub.postal_code,
+            id_type=sub.id_type,
+            id_number=sub.id_number,
+            source_of_funds=sub.source_of_funds,
+            submitted_at=sub.submitted_at,
+            reviewed_at=sub.reviewed_at,
+            review_notes=sub.review_notes,
+            rejection_reason=sub.rejection_reason,
+        )
+
+
+class KycStatusResponse(BaseModel):
+    kyc_status: KycStatus
+    kyc_verified_at: datetime | None
+    latest_submission: KycSubmissionPublic | None = None
 
 
 __all__ = [name for name in globals() if name[0].isupper()]

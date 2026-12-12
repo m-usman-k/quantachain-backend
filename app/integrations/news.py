@@ -187,44 +187,218 @@ class RedditClient(ProviderClient):
         super().__init__(
             "reddit",
             "https://www.reddit.com",
-            headers={"User-Agent": "quantachain-research-bot/0.1 (academic project)"},
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; QuantaChainBot/1.0; +https://16.16.208.80.nip.io)"
+            },
             timeout=20.0,
             retries=1,
         )
 
     async def new_posts(self, subreddit: str, *, limit: int = 50) -> list[RawSocialPost]:
-        payload = await self.get_json(f"/r/{subreddit}/new.json", params={"limit": min(limit, 100)})
+        try:
+            payload = await self.get_json(f"/r/{subreddit}/new.json", params={"limit": min(limit, 100)})
+            posts: list[RawSocialPost] = []
+            for child in payload.get("data", {}).get("children", []):
+                data = child.get("data", {})
+                if not data.get("id") or data.get("stickied"):
+                    continue
+                title = sanitize_text(data.get("title"), max_length=300) or ""
+                text = sanitize_text(data.get("selftext"), max_length=3000) or ""
+                posts.append(
+                    RawSocialPost(
+                        platform="reddit",
+                        external_id=f"reddit:{data['id']}",
+                        title=title,
+                        text=text,
+                        url=f"https://www.reddit.com{data.get('permalink', '')}",
+                        author=data.get("author"),
+                        posted_at=datetime.fromtimestamp(float(data.get("created_utc", 0)), tz=UTC),
+                        score=int(data.get("score", 0)),
+                        comments=int(data.get("num_comments", 0)),
+                        community=subreddit,
+                        extra={"upvote_ratio": data.get("upvote_ratio"), "flair": data.get("link_flair_text")},
+                    )
+                )
+            if posts:
+                return posts
+        except ExternalServiceError as exc:
+            logger.info("reddit_json_fallback_to_rss", subreddit=subreddit, error=str(exc))
+
+        last_err: Exception | None = None
+        for host in ("https://www.reddit.com", "https://old.reddit.com"):
+            rss_url = f"{host}/r/{subreddit}/new/.rss"
+            try:
+                response = await self.request("GET", rss_url)
+                parsed: Any = await asyncio.to_thread(feedparser.parse, response.content)
+                posts = []
+                for entry in parsed.entries[:limit]:
+                    link = entry.get("link") or ""
+                    title = sanitize_text(entry.get("title"), max_length=300) or ""
+                    if not link or not title:
+                        continue
+                    ext_id = entry.get("id") or url_hash(link)[:24]
+                    struct = entry.get("published_parsed") or entry.get("updated_parsed")
+                    posted = datetime.fromtimestamp(calendar.timegm(struct), tz=UTC) if struct else utcnow()
+                    summary = sanitize_text(entry.get("summary"), max_length=3000) or ""
+                    posts.append(
+                        RawSocialPost(
+                            platform="reddit",
+                            external_id=f"reddit:{ext_id}",
+                            title=title,
+                            text=summary,
+                            url=link,
+                            author=sanitize_text(entry.get("author"), max_length=120),
+                            posted_at=posted,
+                            community=subreddit,
+                            extra={"via": "rss"},
+                        )
+                    )
+                if posts:
+                    return posts
+            except ExternalServiceError as exc:
+                last_err = exc
+        if last_err:
+            raise last_err
+        return []
+
+
+# ------------------------------------------------------------------ X / Twitter
+class XClient(ProviderClient):
+    def __init__(self, settings: Settings | None = None) -> None:
+        settings = settings or get_settings()
+        headers: dict[str, str] = {
+            "User-Agent": "Mozilla/5.0 (compatible; QuantaChainBot/1.0; +https://16.16.208.80.nip.io)"
+        }
+        if settings.x_bearer_token:
+            headers["Authorization"] = f"Bearer {settings.x_bearer_token.get_secret_value()}"
+        super().__init__("x_stream", "https://api.twitter.com", headers=headers, timeout=15.0, retries=1)
+        self.settings = settings
+        self.configured = settings.x_bearer_token is not None
+
+    async def fetch_posts(self, accounts: list[str] | None = None, *, limit: int = 25) -> list[RawSocialPost]:
+        if self.configured:
+            query = "(bitcoin OR ethereum OR crypto OR BTC OR ETH) -is:retweet lang:en"
+            payload = await self.get_json(
+                "/2/tweets/search/recent",
+                params={
+                    "query": query,
+                    "max_results": min(max(limit, 10), 100),
+                    "tweet.fields": "created_at,author_id,public_metrics",
+                },
+            )
+            posts: list[RawSocialPost] = []
+            for item in payload.get("data", []):
+                tid = item.get("id")
+                text = sanitize_text(item.get("text"), max_length=1000) or ""
+                if not tid or not text:
+                    continue
+                pm = item.get("public_metrics") or {}
+                posts.append(
+                    RawSocialPost(
+                        platform="x",
+                        external_id=f"x:{tid}",
+                        title=text[:140],
+                        text=text,
+                        url=f"https://x.com/i/web/status/{tid}",
+                        author=str(item.get("author_id") or "x_user"),
+                        posted_at=_parse_datetime(item.get("created_at")) or utcnow(),
+                        score=int(pm.get("like_count", 0)),
+                        comments=int(pm.get("reply_count", 0)),
+                        community="x_api",
+                    )
+                )
+            return posts
+
+        handles = accounts or list(self.settings.x_accounts)
+        bridges = list(self.settings.x_rss_bridges)
+        posts = []
+        for handle in handles:
+            for bridge in bridges:
+                rss_url = f"{bridge.rstrip('/')}/{handle}/rss"
+                try:
+                    response = await self.request("GET", rss_url)
+                    parsed: Any = await asyncio.to_thread(feedparser.parse, response.content)
+                    if not parsed.entries:
+                        continue
+                    for entry in parsed.entries[:10]:
+                        link = entry.get("link") or ""
+                        title = sanitize_text(entry.get("title"), max_length=300) or ""
+                        if not title:
+                            continue
+                        ext_id = entry.get("id") or url_hash(link or title)[:24]
+                        struct = entry.get("published_parsed") or entry.get("updated_parsed")
+                        posted = datetime.fromtimestamp(calendar.timegm(struct), tz=UTC) if struct else utcnow()
+                        posts.append(
+                            RawSocialPost(
+                                platform="x",
+                                external_id=f"x:{ext_id}",
+                                title=title,
+                                text=sanitize_text(entry.get("summary"), max_length=1000) or title,
+                                url=link.replace(bridge.rstrip("/"), "https://x.com") if link else f"https://x.com/{handle}",
+                                author=f"@{handle}",
+                                posted_at=posted,
+                                community=handle,
+                                extra={"via": bridge},
+                            )
+                        )
+                    break
+                except ExternalServiceError:
+                    continue
+        return posts
+
+
+# ------------------------------------------------------------------ Bluesky
+class BlueskyClient(ProviderClient):
+    def __init__(self) -> None:
+        super().__init__(
+            "bluesky",
+            "https://public.api.bsky.app",
+            headers={"User-Agent": "QuantaChainBot/1.0 (+https://16.16.208.80.nip.io)"},
+            timeout=15.0,
+            retries=1,
+        )
+
+    async def search_crypto(self, *, query: str = "crypto OR bitcoin OR ethereum", limit: int = 30) -> list[RawSocialPost]:
+        payload = await self.get_json(
+            "/xrpc/app.bsky.feed.searchPosts",
+            params={"q": query, "limit": min(limit, 50), "sort": "latest"},
+        )
         posts: list[RawSocialPost] = []
-        for child in payload.get("data", {}).get("children", []):
-            data = child.get("data", {})
-            if not data.get("id") or data.get("stickied"):
+        for item in payload.get("posts", []):
+            uri = str(item.get("uri") or "")
+            record = item.get("record") or {}
+            author = item.get("author") or {}
+            handle = str(author.get("handle") or "unknown")
+            text = sanitize_text(record.get("text"), max_length=1500) or ""
+            if not uri or not text:
                 continue
-            title = sanitize_text(data.get("title"), max_length=300) or ""
-            text = sanitize_text(data.get("selftext"), max_length=3000) or ""
+            rkey = uri.rsplit("/", 1)[-1]
             posts.append(
                 RawSocialPost(
-                    platform="reddit",
-                    external_id=f"reddit:{data['id']}",
-                    title=title,
+                    platform="bluesky",
+                    external_id=f"bsky:{hashlib.sha256(uri.encode()).hexdigest()[:24]}",
+                    title=text[:140],
                     text=text,
-                    url=f"https://www.reddit.com{data.get('permalink', '')}",
-                    author=data.get("author"),
-                    posted_at=datetime.fromtimestamp(float(data.get("created_utc", 0)), tz=UTC),
-                    score=int(data.get("score", 0)),
-                    comments=int(data.get("num_comments", 0)),
-                    community=subreddit,
-                    extra={"upvote_ratio": data.get("upvote_ratio"), "flair": data.get("link_flair_text")},
+                    url=f"https://bsky.app/profile/{handle}/post/{rkey}",
+                    author=f"@{handle}",
+                    posted_at=_parse_datetime(record.get("createdAt")) or utcnow(),
+                    score=int(item.get("likeCount", 0)),
+                    comments=int(item.get("replyCount", 0)),
+                    community="bluesky",
+                    extra={"repost_count": int(item.get("repostCount", 0))},
                 )
             )
         return posts
 
 
 __all__ = [
+    "BlueskyClient",
     "NewsApiClient",
     "RawArticle",
     "RawSocialPost",
     "RedditClient",
     "RssClient",
+    "XClient",
     "canonical_url",
     "content_hash",
     "sanitize_text",

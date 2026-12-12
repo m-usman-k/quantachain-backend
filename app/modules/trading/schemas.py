@@ -314,6 +314,7 @@ class ExchangeKeyOut(BaseModel):
 class TradingCapabilities(BaseModel):
     paper: bool = True
     live_enabled: bool
+    kyc_required_for_live: bool = True
     supported_exchanges: list[str]
     default_exchange: str
     quote_asset: str
