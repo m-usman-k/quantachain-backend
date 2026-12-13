@@ -316,3 +316,28 @@ async def test_account_deletion_and_session_revocation(client) -> None:  # type:
     # Login rejected
     login_attempt = await client.post(f"{API}/auth/login", json={"email": email, "password": data["password"]})
     assert login_attempt.status_code in {401, 403}
+
+
+async def test_signup_email_otp_verify_and_resend(client, db) -> None:  # type: ignore[no-untyped-def]
+    from app.core.security import sha256_hex
+    from app.modules.auth.repository import UserRepository
+
+    email = unique_email()
+    data = await register(client, email=email)
+    user_id = data["user"]["id"]
+    assert data["user"]["is_verified"] is False
+
+    # Wrong OTP fails
+    bad = await client.post(f"{API}/auth/verify-email-otp", json={"email": email, "code": "000000"})
+    assert bad.status_code in {401, 422}
+
+    # Resend generates a fresh hash
+    resend = await client.post(f"{API}/auth/resend-email-otp", json={"email": email})
+    assert resend.status_code == 200
+    assert "verification code" in resend.json()["message"].lower()
+
+    # Set known OTP hash directly and verify
+    await UserRepository(db).update(user_id, {"email_otp_hash": sha256_hex(f"{email}:482913")})
+    ok = await client.post(f"{API}/auth/verify-email-otp", json={"email": email, "code": "482913"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["is_verified"] is True

@@ -75,9 +75,23 @@ class AuthResponse(BaseModel):
     """Login result: either tokens, or an MFA challenge to complete first."""
 
     mfa_required: bool = False
+    verification_required: bool = False
     mfa_token: str | None = Field(default=None, description="Exchange with a TOTP code at /auth/mfa/verify")
     tokens: TokenPair | None = None
     user: UserPublic | None = None
+
+
+class VerifyEmailOtpRequest(BaseModel):
+    email: EmailStr
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class ResendEmailOtpRequest(BaseModel):
+    email: EmailStr
+
+
+class EmailOtpOut(BaseModel):
+    message: str
 
 
 class MFAVerifyRequest(BaseModel):

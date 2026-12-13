@@ -64,6 +64,9 @@ class User(Document):
     role: Role = Role.USER
     is_active: bool = True
     is_verified: bool = False
+    email_otp_hash: str | None = None
+    email_otp_expires_at: datetime | None = None
+    email_otp_attempts: int = 0
     kyc_status: KycStatus = KycStatus.NOT_SUBMITTED
     kyc_verified_at: datetime | None = None
     oauth_accounts: list[OAuthAccount] = Field(default_factory=list)

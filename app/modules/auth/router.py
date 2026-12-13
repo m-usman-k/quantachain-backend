@@ -20,6 +20,7 @@ from app.modules.auth.schemas import (
     AuditLogPublic,
     AuthResponse,
     DeleteAccountRequest,
+    EmailOtpOut,
     ForgotPasswordRequest,
     KycStatusResponse,
     KycSubmissionPublic,
@@ -37,10 +38,12 @@ from app.modules.auth.schemas import (
     RecoveryCodesResponse,
     RefreshRequest,
     RegisterRequest,
+    ResendEmailOtpRequest,
     SessionPublic,
     TokenPair,
     UserPublic,
     UserUpdateRequest,
+    VerifyEmailOtpRequest,
 )
 from app.modules.auth.service import AuthService, RequestMeta
 
@@ -66,8 +69,34 @@ login_limiter = rate_limited(20)
     summary="Create an account with email and password",
 )
 async def register(payload: RegisterRequest, service: Service) -> AuthResponse:
-    user, tokens = await service.register(payload.email, payload.password, payload.full_name)
-    return AuthResponse(tokens=tokens, user=UserPublic.from_user(user))
+    user, tokens, verification_required = await service.register(payload.email, payload.password, payload.full_name)
+    return AuthResponse(
+        verification_required=verification_required,
+        tokens=tokens,
+        user=UserPublic.from_user(user),
+    )
+
+
+@router.post(
+    "/verify-email-otp",
+    response_model=UserPublic,
+    dependencies=[Depends(login_limiter)],
+    summary="Verify a newly registered account using its 6-digit email OTP",
+)
+async def verify_email_otp(payload: VerifyEmailOtpRequest, service: Service) -> UserPublic:
+    user = await service.verify_email_otp(payload.email, payload.code)
+    return UserPublic.from_user(user)
+
+
+@router.post(
+    "/resend-email-otp",
+    response_model=EmailOtpOut,
+    dependencies=[Depends(login_limiter)],
+    summary="Resend the 6-digit signup verification OTP to an unverified email",
+)
+async def resend_email_otp(payload: ResendEmailOtpRequest, service: Service) -> EmailOtpOut:
+    msg = await service.resend_email_otp(payload.email)
+    return EmailOtpOut(message=msg)
 
 
 @router.post(

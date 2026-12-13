@@ -596,10 +596,60 @@ def render_low_gas_alert_email(
     )
 
 
+def render_signup_otp_email(
+    *,
+    otp: str,
+    email: str,
+    full_name: str | None = None,
+    expires_minutes: int = 10,
+    frontend_url: str = "",
+) -> tuple[str, str]:
+    """Render a dark-emerald HTML and plain-text signup email OTP verification message."""
+    greeting = f"Hi {full_name.strip()}," if full_name and full_name.strip() else "Welcome to QuantaChain,"
+    safe_otp = html.escape(otp.strip())
+    otp_card = (
+        '<div style="margin: 18px 0; padding: 18px 16px; text-align: center; '
+        'background-color: #06140e; border: 1px solid #10b981; border-radius: 10px;">'
+        '<div style="font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; '
+        'color: #34d399; margin-bottom: 8px; font-weight: 600;">Verification Code</div>'
+        f'<div style="font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; '
+        f'font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #f8fafc;">{safe_otp}</div>'
+        f'<div style="font-size: 12px; color: #94a3b8; margin-top: 8px;">Expires in {expires_minutes} minutes</div>'
+        "</div>"
+    )
+    text_body, html_body = render_base_email(
+        category="system",
+        severity="success",
+        title="Verify Your QuantaChain Account",
+        body=(
+            f"{greeting} use the 6-digit verification code below to confirm {email} "
+            f"and activate your QuantaChain account. Do not share this code with anyone."
+        ),
+        kpis=[
+            ("Account", email),
+            ("Expires In", f"{expires_minutes} min"),
+        ],
+        cta_label="Open QuantaChain",
+        cta_url=f"{frontend_url.rstrip('/')}/auth/register" if frontend_url else "",
+        frontend_url=frontend_url,
+        extra_footer_note="If you did not create a QuantaChain account, you can safely ignore this email.",
+    )
+    html_body = html_body.replace("<!-- RESOURCE_CARDS -->", otp_card)
+    if otp_card not in html_body:
+        html_body = html_body.replace(
+            "Verify Your QuantaChain Account",
+            f"Verify Your QuantaChain Account{otp_card}",
+            1,
+        )
+    text_body = f"Your QuantaChain verification code is: {otp}\nThis code expires in {expires_minutes} minutes.\n\n{text_body}"
+    return text_body, html_body
+
+
 __all__ = [
     "render_admin_alert_email",
     "render_base_email",
     "render_low_gas_alert_email",
     "render_notification_email",
     "render_password_reset_email",
+    "render_signup_otp_email",
 ]

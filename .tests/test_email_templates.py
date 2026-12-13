@@ -203,3 +203,19 @@ async def test_email_client_guards_unconfigured_or_empty(bad_to: list[str]) -> N
     assert await client.send(bad_to if bad_to == [] else ["a@b.com"], "Subj", "Body") is False
     if bad_to == []:
         assert await client.send([], "Subj", "Body") is False
+
+
+def test_signup_otp_email_renders_dark_emerald_code_box() -> None:
+    from app.integrations.email_templates import render_signup_otp_email
+
+    text, html_out = render_signup_otp_email(
+        otp="739204",
+        email="user@example.com",
+        full_name="Usman",
+        expires_minutes=10,
+        frontend_url="https://16.16.208.80.nip.io",
+    )
+    assert "739204" in text
+    assert "739204" in html_out
+    assert "10 minutes" in html_out
+    assert "Verify Your QuantaChain Account" in html_out

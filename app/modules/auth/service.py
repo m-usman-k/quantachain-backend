@@ -120,7 +120,7 @@ class AuthService:
         )
 
     # ------------------------------------------------------ registration
-    async def register(self, email: str, password: str, full_name: str | None) -> tuple[User, TokenPair]:
+    async def register(self, email: str, password: str, full_name: str | None) -> tuple[User, TokenPair, bool]:
         email = email.lower().strip()
         if await self.users.get_by_email(email):
             raise ConflictError("An account with this email already exists")
@@ -130,9 +130,81 @@ class AuthService:
             user = await self.users.insert(user)
         except DuplicateKeyError as exc:
             raise ConflictError("An account with this email already exists") from exc
+        verification_required = await self._issue_and_send_email_otp(user)
         await self.record("user.registered", resource="user", actor=user, resource_id=user.id, role=str(role))
         tokens = await self.issue_tokens(user)
-        return user, tokens
+        return user, tokens, verification_required
+
+    async def _issue_and_send_email_otp(self, user: User) -> bool:
+        otp = f"{secrets.randbelow(1_000_000):06d}"
+        expires_minutes = 10
+        await self.users.update(
+            user.id or "",
+            {
+                "email_otp_hash": sha256_hex(f"{user.email}:{otp}"),
+                "email_otp_expires_at": utcnow() + timedelta(minutes=expires_minutes),
+                "email_otp_attempts": 0,
+            },
+        )
+        from app.integrations.email import EmailClient
+        from app.integrations.email_templates import render_signup_otp_email
+
+        client = EmailClient(self.settings)
+        if not client.configured or self.settings.is_test:
+            return False
+        text_body, html_body = render_signup_otp_email(
+            otp=otp,
+            email=user.email,
+            full_name=user.full_name,
+            expires_minutes=expires_minutes,
+            frontend_url=self.settings.frontend_url,
+        )
+        try:
+            await client.send(
+                to=[user.email],
+                subject="[QuantaChain] Your Signup Verification Code",
+                text=text_body,
+                html=html_body,
+            )
+            return True
+        except Exception as exc:  # pragma: no cover - SMTP transport failure should not break signup
+            logger.warning("signup_otp_email_failed", email=user.email, error=f"{type(exc).__name__}: {exc}")
+            return False
+
+    async def verify_email_otp(self, email: str, code: str) -> User:
+        normalized = email.lower().strip()
+        user = await self.users.get_by_email(normalized)
+        if user is None:
+            raise UnauthorizedError("Invalid verification code or email")
+        if user.is_verified:
+            return user
+        if not user.email_otp_hash or user.email_otp_expires_at is None or user.email_otp_expires_at < utcnow():
+            raise ValidationFailedError("Verification code has expired. Request a new code.")
+        if user.email_otp_attempts >= 5:
+            raise ForbiddenError("Too many failed verification attempts. Request a new code.")
+        if sha256_hex(f"{user.email}:{code.strip()}") != user.email_otp_hash:
+            await self.users.update(user.id or "", {"email_otp_attempts": user.email_otp_attempts + 1})
+            await self.record("user.email_otp_failed", resource="user", actor=user, outcome=AuditOutcome.FAILURE)
+            raise UnauthorizedError("Invalid 6-digit verification code")
+        updated = await self.users.update(
+            user.id or "",
+            {
+                "is_verified": True,
+                "email_otp_hash": None,
+                "email_otp_expires_at": None,
+                "email_otp_attempts": 0,
+            },
+        )
+        final_user = updated or user
+        await self.record("user.email_verified", resource="user", actor=final_user, resource_id=final_user.id)
+        return final_user
+
+    async def resend_email_otp(self, email: str) -> str:
+        user = await self.users.get_by_email(email.lower().strip())
+        if user is not None and not user.is_verified:
+            await self._issue_and_send_email_otp(user)
+            await self.record("user.email_otp_resent", resource="user", actor=user, resource_id=user.id)
+        return "If an unverified account exists for this email, a new 6-digit verification code has been sent."
 
     async def _initial_role(self, email: str) -> Role:
         if self.settings.first_admin_email and email == self.settings.first_admin_email.lower():
