@@ -31,7 +31,7 @@ logger = structlog.get_logger(__name__)
 
 # Every implemented feature mapped to its automated test module(s).
 FEATURE_TEST_MAP: list[dict[str, Any]] = [
-    {"feature": "Core Security & Utilities", "modules": [".tests/test_core.py", ".tests/test_security_and_core_matrix.py", ".tests/test_email_templates.py"]},
+    {"feature": "Core Security & Utilities", "modules": [".tests/test_core.py", ".tests/test_security_and_core_matrix.py", ".tests/test_email_templates.py", ".tests/test_api_contracts_and_invariants.py"]},
     {"feature": "Health & Readiness Probes", "modules": [".tests/test_health_probes.py"]},
     {"feature": "Authentication, RBAC, OAuth, MFA & Audit", "modules": [".tests/test_auth.py"]},
     {"feature": "KYC Verification & Admin Review", "modules": [".tests/test_admin_features.py", ".tests/test_coin_system_audit.py"]},
