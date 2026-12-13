@@ -31,19 +31,19 @@ logger = structlog.get_logger(__name__)
 
 # Every implemented feature mapped to its automated test module(s).
 FEATURE_TEST_MAP: list[dict[str, Any]] = [
-    {"feature": "Core Security & Utilities", "modules": [".tests/test_core.py"]},
+    {"feature": "Core Security & Utilities", "modules": [".tests/test_core.py", ".tests/test_security_and_core_matrix.py", ".tests/test_email_templates.py"]},
     {"feature": "Health & Readiness Probes", "modules": [".tests/test_health_probes.py"]},
     {"feature": "Authentication, RBAC, OAuth, MFA & Audit", "modules": [".tests/test_auth.py"]},
     {"feature": "KYC Verification & Admin Review", "modules": [".tests/test_admin_features.py", ".tests/test_coin_system_audit.py"]},
-    {"feature": "Custodial Wallets, Deposits & Withdrawals", "modules": [".tests/test_wallets.py", ".tests/test_coin_system_audit.py"]},
-    {"feature": "Trading, Paper/Wallet Ledger & Order Execution", "modules": [".tests/test_trading.py", ".tests/test_coin_system_audit.py"]},
-    {"feature": "Multi-Source Market & News/Social Aggregation", "modules": [".tests/test_market.py"]},
-    {"feature": "Technical Indicators", "modules": [".tests/test_indicators.py"]},
-    {"feature": "On-Chain & Whale Analytics", "modules": [".tests/test_onchain.py"]},
-    {"feature": "Sentiment Analysis", "modules": [".tests/test_sentiment.py"]},
-    {"feature": "Price Prediction & Signals", "modules": [".tests/test_prediction.py"]},
-    {"feature": "Fraud Detection & Contract Scanning", "modules": [".tests/test_fraud.py"]},
-    {"feature": "Research Assistant & Reports", "modules": [".tests/test_research.py"]},
+    {"feature": "Custodial Wallets, Deposits & Withdrawals", "modules": [".tests/test_wallets.py", ".tests/test_coin_system_audit.py", ".tests/test_wallets_and_crypto_vectors.py"]},
+    {"feature": "Trading, Paper/Wallet Ledger & Order Execution", "modules": [".tests/test_trading.py", ".tests/test_coin_system_audit.py", ".tests/test_trading_and_domain_helpers.py"]},
+    {"feature": "Multi-Source Market & News/Social Aggregation", "modules": [".tests/test_market.py", ".tests/test_trading_and_domain_helpers.py"]},
+    {"feature": "Technical Indicators", "modules": [".tests/test_indicators.py", ".tests/test_forecasting_and_indicators_math.py"]},
+    {"feature": "On-Chain & Whale Analytics", "modules": [".tests/test_onchain.py", ".tests/test_trading_and_domain_helpers.py"]},
+    {"feature": "Sentiment Analysis", "modules": [".tests/test_sentiment.py", ".tests/test_trading_and_domain_helpers.py"]},
+    {"feature": "Price Prediction & Signals", "modules": [".tests/test_prediction.py", ".tests/test_forecasting_and_indicators_math.py"]},
+    {"feature": "Fraud Detection & Contract Scanning", "modules": [".tests/test_fraud.py", ".tests/test_scanner_and_fraud_rules.py"]},
+    {"feature": "Research Assistant & Reports", "modules": [".tests/test_research.py", ".tests/test_trading_and_domain_helpers.py"]},
     {"feature": "Admin Monitoring, Jobs, Models & Users", "modules": [".tests/test_admin.py"]},
     {"feature": "Admin Dataset Explorer & Live Feeds", "modules": [".tests/test_admin_features.py"]},
     {"feature": "Admin Automated Test Runner", "modules": [".tests/test_admin_features.py"]},
@@ -139,6 +139,8 @@ class TestRunnerService:
         global _catalog_cache
         if _catalog_cache is not None and not refresh:
             return _catalog_cache
+        env = os.environ.copy()
+        env.setdefault("PYTHONPATH", os.getcwd())
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
@@ -147,6 +149,7 @@ class TestRunnerService:
             "-q",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=env,
         )
         stdout, _ = await proc.communicate()
         lines = [line.strip() for line in stdout.decode("utf-8", "ignore").splitlines() if "::" in line]
@@ -257,6 +260,7 @@ class TestRunnerService:
                 cmd.append(target)
 
             env = os.environ.copy()
+            env.setdefault("PYTHONPATH", os.getcwd())
             env.setdefault("MONGODB_TEST_URI", self.settings.mongodb_uri)
             try:
                 proc = await asyncio.create_subprocess_exec(

@@ -140,21 +140,44 @@ class SystemMonitor:
         self.last_alert_at = time.monotonic()
         self.alerts_sent += 1
         subject = (
-            f"[Quantachain] {errors} server errors in the last {self.settings.error_alert_window_seconds // 60} min"
+            f"[QuantaChain] {errors} server errors in the last {self.settings.error_alert_window_seconds // 60} min"
         )
         body = (
             f"The API returned {errors} 5xx responses within {self.settings.error_alert_window_seconds} seconds "
-            f"(threshold {self.settings.error_alert_threshold}).\n\n"
-            f"Environment: {self.settings.environment}\nHost: {socket.gethostname()}\n"
-            f"p95 latency: {metrics.latency_percentile(95)} ms\nRequests total: {metrics.requests_total}\n"
+            f"(threshold: {self.settings.error_alert_threshold}). Immediate inspection of recent server logs is recommended."
         )
+        details = [
+            ("Environment", self.settings.environment),
+            ("Host", socket.gethostname()),
+            ("5xx Error Count", f"{errors} (threshold {self.settings.error_alert_threshold})"),
+            ("Window", f"{self.settings.error_alert_window_seconds}s"),
+            ("P95 Latency", f"{metrics.latency_percentile(95)} ms"),
+            ("Total Requests", str(metrics.requests_total)),
+        ]
         logger.error("error_rate_alert", errors=errors, window_seconds=self.settings.error_alert_window_seconds)
-        await self.notify_admins(subject, body, severity="critical")
+        await self.notify_admins(subject, body, severity="critical", metrics_details=details)
         return True
 
-    async def notify_admins(self, subject: str, body: str, *, severity: str = "warning") -> dict[str, Any]:
+    async def notify_admins(
+        self,
+        subject: str,
+        body: str,
+        *,
+        severity: str = "warning",
+        metrics_details: list[tuple[str, str]] | None = None,
+    ) -> dict[str, Any]:
         """Email configured recipients and drop an in-app notification for every admin user."""
-        emailed = await self.email.send(list(self.settings.admin_alert_emails), subject, body)
+        from app.integrations.email_templates import render_admin_alert_email
+
+        text_body, html_body = render_admin_alert_email(
+            severity=severity,
+            title=subject,
+            body=body,
+            metrics_details=metrics_details,
+            frontend_url=self.settings.frontend_url,
+            environment=self.settings.environment,
+        )
+        emailed = await self.email.send(list(self.settings.admin_alert_emails), subject, text_body, html=html_body)
         from app.modules.notifications.models import NotificationType, Severity
         from app.modules.notifications.service import NotificationService
 

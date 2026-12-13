@@ -323,16 +323,21 @@ class AuthService:
 
         client = EmailClient(self.settings)
         if client.configured:
+            from app.integrations.email_templates import render_password_reset_email
+
             reset_url = f"{self.settings.frontend_url.rstrip('/')}/auth/reset-password?token={recovery_token}"
+            text_body, html_body = render_password_reset_email(
+                recipient_name=user.full_name,
+                reset_url=reset_url,
+                expires_minutes=15,
+                frontend_url=self.settings.frontend_url,
+                environment=self.settings.environment,
+            )
             await client.send(
                 to=[user.email],
                 subject="[QuantaChain] Password Reset Request",
-                text=(
-                    f"Hello {user.full_name or 'Trader'},\n\n"
-                    "A password reset was requested for your QuantaChain account.\n"
-                    f"Reset link (valid for 15 minutes): {reset_url}\n\n"
-                    "If you did not request this, please ignore this email."
-                ),
+                text=text_body,
+                html=html_body,
             )
 
         exposed_token = recovery_token if (self.settings.is_test or self.settings.debug) else None

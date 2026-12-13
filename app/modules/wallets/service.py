@@ -1069,17 +1069,21 @@ class WalletService:
         if not recipients:
             return
         from app.integrations.email import EmailClient
+        from app.integrations.email_templates import render_low_gas_alert_email
 
         client = EmailClient(self.settings)
         if not client.configured:
             return
-        lines = [
-            f"- {s['chain']} ({s['asset']}): {s['balance']:.6g} < {s['min_balance']:g}  {s['address']}" for s in low
-        ]
+        text_body, html_body = render_low_gas_alert_email(
+            low_wallets=low,
+            frontend_url=self.settings.frontend_url,
+            environment=self.settings.environment,
+        )
         await client.send(
             to=recipients,
-            subject="[QuantaChain] Low hot-wallet gas",
-            text="Hot wallets are low on native gas; withdrawals/sweeps may fail:\n\n" + "\n".join(lines),
+            subject="[QuantaChain] Low Hot-Wallet Native Gas Alert",
+            text=text_body,
+            html=html_body,
         )
 
     async def _evm_balance(self, rpc: EvmRpc, address: str) -> int:

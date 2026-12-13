@@ -123,17 +123,45 @@ class NotificationService:
             )
         await self.notifications.update(notification.id or "", {"push_status": status})
         notification.push_status = status
-        await self._send_email_if_enabled(user_id, title, body)
+        await self._send_email_if_enabled(
+            user_id,
+            title,
+            body,
+            notification_type=str(type),
+            severity=str(severity),
+            data=data,
+        )
         return notification
 
-    async def _send_email_if_enabled(self, user_id: str, title: str, body: str) -> None:
+    async def _send_email_if_enabled(
+        self,
+        user_id: str,
+        title: str,
+        body: str,
+        *,
+        notification_type: str = "system",
+        severity: str = "info",
+        data: dict[str, Any] | None = None,
+    ) -> None:
         if not self.email.configured:
             return
         try:
             user = await self.users.get(user_id)
             if user is None or not user.is_active or not user.preferences.notifications.email_alerts:
                 return
-            await self.email.send(to=[user.email], subject=f"[QuantaChain] {title}", text=body)
+            from app.integrations.email_templates import render_notification_email
+
+            text_body, html_body = render_notification_email(
+                notification_type=notification_type,
+                severity=severity,
+                title=title,
+                body=body,
+                data=data,
+                recipient_name=user.full_name,
+                frontend_url=self.settings.frontend_url,
+                environment=self.settings.environment,
+            )
+            await self.email.send(to=[user.email], subject=f"[QuantaChain] {title}", text=text_body, html=html_body)
         except Exception as exc:
             logger.warning("notification_email_failed", user_id=user_id, error=str(exc))
 
