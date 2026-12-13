@@ -25,13 +25,13 @@ from app.modules.admin.schemas import (
     KycSubmissionAdminOut,
     LiveFeedResponse,
     LogRecordOut,
-    TestRunRequest,
     MetricPoint,
     ModelControlOut,
     OverrideRequest,
     PauseRequest,
     ProviderOut,
     SystemMetricsOut,
+    TestRunRequest,
     UserAdminOut,
     UserAdminUpdate,
 )
@@ -258,11 +258,23 @@ async def alert_config(settings: SettingsDep, _: Service) -> AlertConfigOut:
     summary="Send a test alert to administrators",
 )
 async def test_alert(request: Request, db: DB, settings: SettingsDep, admin: AdminUser) -> AlertTestOut:
+    import socket
+
+    from app.core.metrics import metrics
+
     monitor = _monitor(request) or SystemMonitor(db, settings, role="api")
     result: dict[str, Any] = await monitor.notify_admins(
-        "[Quantachain] Test alert",
-        f"Test alert triggered by {admin.email}. Alerting pipeline is working.",
+        "[QuantaChain] Test Alert & Telemetry Check",
+        f"Test alert triggered by {admin.email}. The SMTP and in-app alerting pipeline is operational.",
         severity="info",
+        metrics_details=[
+            ("Triggered By", admin.email),
+            ("Environment", settings.environment),
+            ("Host", socket.gethostname()),
+            ("P95 Latency", f"{metrics.latency_percentile(95)} ms"),
+            ("Total Requests", str(metrics.requests_total)),
+            ("SMTP Status", "Configured" if settings.smtp_host else "Disabled"),
+        ],
     )
     return AlertTestOut(**result)
 

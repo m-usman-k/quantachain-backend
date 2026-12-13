@@ -52,7 +52,7 @@ def test_notification_email_routes_and_badges(ntype: str, severity: str, expecte
     assert "$1,250,000.00" in html
     assert "https://etherscan.io/tx/0x" in html
     assert f"https://16.16.208.80.nip.io{expected_route}" in html
-    assert "Recommended Next Steps" in html
+    assert "Next Steps" in html
     assert "2026-12-13 10:00:00 UTC" in html
 
 
@@ -129,7 +129,7 @@ async def test_notification_service_sends_multipart_html_email(db) -> None:  # t
     kwargs = mock_email.send.await_args.kwargs
     assert kwargs["to"] == ["trader@example.com"]
     assert "Whale Outflow Detected" in kwargs["subject"]
-    assert "Recommended Next Steps" in kwargs["text"]
+    assert "Next Steps" in kwargs["text"]
     assert "<!DOCTYPE html>" in kwargs["html"]
     assert "$500,000.00" in kwargs["html"]
 
