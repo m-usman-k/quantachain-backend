@@ -24,10 +24,12 @@ services:
       MONGODB_URI: mongodb://mongo:27017
       MONGODB_DB: quantachain
       RUN_WORKERS_IN_API: "false"
+      WEB_REPO_DIR: /app/web-repo
     ports:
       - "8000:8000"
     volumes:
       - app-data:/app/.var
+      - /opt/quantachain/quantachain-web:/app/web-repo:ro
     depends_on:
       mongo:
         condition: service_healthy
