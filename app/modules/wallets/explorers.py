@@ -20,6 +20,7 @@ from app.core.config import Settings
 from app.core.exceptions import ExternalServiceError
 from app.integrations.base import ProviderClient
 from app.modules.wallets.chains import ChainDef
+from app.modules.wallets.solana import SolanaClient
 
 
 def from_base_units(raw: int | str, decimals: int) -> float:
@@ -190,10 +191,134 @@ class TronExplorer(ProviderClient):
         return transfers
 
 
-def build_explorer(settings: Settings, chain: ChainDef) -> EvmExplorer | TronExplorer:
+class BitcoinExplorer(ProviderClient):
+    """Mempool.space / Blockstream Esplora scanner for BTC deposits."""
+
+    def __init__(self, settings: Settings, chain: ChainDef) -> None:
+        base = (settings.wallet_rpc_url_bitcoin or settings.bitcoin_api_url).strip()
+        super().__init__("wallet_explorer_bitcoin", base, timeout=20.0)
+        self.chain = chain
+
+    async def tip_height(self) -> int:
+        response = await self.request("GET", "/blocks/tip/height")
+        try:
+            return int(response.text.strip())
+        except ValueError as exc:
+            raise ExternalServiceError("Bitcoin explorer returned invalid tip height") from exc
+
+    async def incoming(self, address: str) -> list[IncomingTransfer]:
+        tip = await self.tip_height()
+        txs = await self.get_json(f"/address/{address}/txs")
+        if not isinstance(txs, list):
+            return []
+        transfers: list[IncomingTransfer] = []
+        for tx in txs:
+            if not isinstance(tx, dict):
+                continue
+            status = tx.get("status") or {}
+            confirmed = bool(status.get("confirmed"))
+            block_height = int(status.get("block_height") or 0)
+            confirmations = max(0, tip - block_height + 1) if confirmed and block_height > 0 else 0
+            txid = str(tx.get("txid") or "")
+            vin_addrs = [
+                str((vin.get("prevout") or {}).get("scriptpubkey_address") or "")
+                for vin in (tx.get("vin") or [])
+                if isinstance(vin, dict)
+            ]
+            from_addr = next((a for a in vin_addrs if a), "")
+            for vout_idx, vout in enumerate(tx.get("vout") or []):
+                if not isinstance(vout, dict):
+                    continue
+                if str(vout.get("scriptpubkey_address") or "") != address:
+                    continue
+                val_sats = int(vout.get("value") or 0)
+                if val_sats <= 0:
+                    continue
+                transfers.append(
+                    IncomingTransfer(
+                        chain=self.chain.key,
+                        asset=self.chain.native_symbol,
+                        amount=from_base_units(val_sats, self.chain.native_decimals),
+                        tx_hash=txid,
+                        from_address=from_addr,
+                        to_address=address,
+                        block_number=block_height,
+                        confirmations=confirmations,
+                        log_index=vout_idx,
+                    )
+                )
+        return transfers
+
+
+class SolanaExplorer(SolanaClient):
+    """Solana JSON-RPC scanner for incoming native SOL transfers."""
+
+    def __init__(self, settings: Settings, chain: ChainDef) -> None:
+        super().__init__(settings)
+        self.chain = chain
+
+    async def incoming(self, address: str) -> list[IncomingTransfer]:
+        sigs = await self.get_signatures_for_address(address, limit=25)
+        transfers: list[IncomingTransfer] = []
+        for entry in sigs:
+            if not isinstance(entry, dict) or entry.get("err") is not None:
+                continue
+            sig = str(entry.get("signature") or "")
+            if not sig:
+                continue
+            tx = await self.get_transaction(sig)
+            if not tx:
+                continue
+            meta = tx.get("meta") or {}
+            if meta.get("err") is not None:
+                continue
+            msg = (tx.get("transaction") or {}).get("message") or {}
+            raw_keys = msg.get("accountKeys") or []
+            keys = [k.get("pubkey", "") if isinstance(k, dict) else str(k) for k in raw_keys]
+            if address not in keys:
+                continue
+            idx = keys.index(address)
+            pre = meta.get("preBalances") or []
+            post = meta.get("postBalances") or []
+            if idx >= len(pre) or idx >= len(post):
+                continue
+            delta = int(post[idx]) - int(pre[idx])
+            if delta <= 0:
+                continue
+            from_addr = keys[0] if keys and keys[0] != address else ""
+            transfers.append(
+                IncomingTransfer(
+                    chain=self.chain.key,
+                    asset=self.chain.native_symbol,
+                    amount=from_base_units(delta, self.chain.native_decimals),
+                    tx_hash=sig,
+                    from_address=from_addr,
+                    to_address=address,
+                    block_number=int(tx.get("slot") or entry.get("slot") or 0),
+                    confirmations=self.chain.confirmations,
+                )
+            )
+        return transfers
+
+
+def build_explorer(
+    settings: Settings, chain: ChainDef
+) -> EvmExplorer | TronExplorer | BitcoinExplorer | SolanaExplorer:
     if chain.kind == "evm":
         return EvmExplorer(settings, chain)
+    if chain.kind == "btc":
+        return BitcoinExplorer(settings, chain)
+    if chain.kind == "solana":
+        return SolanaExplorer(settings, chain)
     return TronExplorer(settings, chain)
 
 
-__all__ = ["EvmExplorer", "IncomingTransfer", "TronExplorer", "build_explorer", "from_base_units"]
+__all__ = [
+    "BitcoinExplorer",
+    "EvmExplorer",
+    "IncomingTransfer",
+    "SolanaExplorer",
+    "TronExplorer",
+    "build_explorer",
+    "from_base_units",
+]

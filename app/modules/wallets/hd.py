@@ -23,7 +23,7 @@ import secrets
 import unicodedata
 from dataclasses import dataclass
 
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 
 from app.modules.wallets.wordlist import WORD_INDEX, WORDLIST
 
@@ -156,6 +156,14 @@ def tron_derivation_path(index: int) -> str:
     return f"m/44'/195'/0'/0/{index}"
 
 
+def btc_derivation_path(index: int) -> str:
+    return f"m/84'/0'/0'/0/{index}"
+
+
+def solana_derivation_path(index: int) -> str:
+    return f"m/44'/501'/{index}'/0'"
+
+
 # --------------------------------------------------------------- addresses
 def keccak256(data: bytes) -> bytes:
     from Crypto.Hash import keccak
@@ -181,9 +189,7 @@ def checksum_address(address_hex: str) -> str:
 _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
 
-def base58check_encode(payload: bytes) -> str:
-    checksum = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
-    data = payload + checksum
+def base58_encode(data: bytes) -> str:
     number = int.from_bytes(data, "big")
     encoded = ""
     while number > 0:
@@ -196,6 +202,23 @@ def base58check_encode(payload: bytes) -> str:
         else:
             break
     return "1" * pad + encoded
+
+
+def base58_decode(value: str) -> bytes:
+    number = 0
+    for char in value:
+        index = _B58_ALPHABET.find(char)
+        if index < 0:
+            raise ValueError("Invalid base58 character")
+        number = number * 58 + index
+    data = number.to_bytes((number.bit_length() + 7) // 8, "big") if number else b""
+    pad = len(value) - len(value.lstrip("1"))
+    return b"\x00" * pad + data
+
+
+def base58check_encode(payload: bytes) -> str:
+    checksum = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
+    return base58_encode(payload + checksum)
 
 
 def tron_address(private_key: int) -> str:
@@ -236,6 +259,168 @@ def tron_address_from_hex(address_hex: str) -> str:
     return base58check_encode(body)
 
 
+def hash160(data: bytes) -> bytes:
+    """RIPEMD-160(SHA-256(data)) used by Bitcoin P2PKH/P2WPKH."""
+    from Crypto.Hash import RIPEMD160
+
+    return RIPEMD160.new(hashlib.sha256(data).digest()).digest()
+
+
+# ------------------------------------------------------- Bech32 / Bech32m
+_BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+_BECH32_CONST = 1
+_BECH32M_CONST = 0x2BC830A3
+
+
+def _bech32_polymod(values: list[int]) -> int:
+    gen = [0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3]
+    chk = 1
+    for value in values:
+        top = chk >> 25
+        chk = (chk & 0x1FFFFFF) << 5 ^ value
+        for i in range(5):
+            chk ^= gen[i] if ((top >> i) & 1) else 0
+    return chk
+
+
+def _bech32_hrp_expand(hrp: str) -> list[int]:
+    return [ord(x) >> 5 for x in hrp] + [0] + [ord(x) & 31 for x in hrp]
+
+
+def _convertbits(data: bytes | list[int], frombits: int, tobits: int, pad: bool = True) -> list[int] | None:
+    acc = 0
+    bits = 0
+    ret: list[int] = []
+    maxv = (1 << tobits) - 1
+    max_acc = (1 << (frombits + tobits - 1)) - 1
+    for value in data:
+        if value < 0 or (value >> frombits):
+            return None
+        acc = ((acc << frombits) | value) & max_acc
+        bits += frombits
+        while bits >= tobits:
+            bits -= tobits
+            ret.append((acc >> bits) & maxv)
+    if pad:
+        if bits:
+            ret.append((acc << (tobits - bits)) & maxv)
+    elif bits >= frombits or ((acc << (tobits - bits)) & maxv):
+        return None
+    return ret
+
+
+def bech32_encode(hrp: str, witver: int, witprog: bytes) -> str:
+    """Encode a SegWit (Bech32 for v0, Bech32m for v1+) witness program."""
+    five_bit = _convertbits(witprog, 8, 5)
+    if five_bit is None:
+        raise ValueError("Invalid witness program")
+    data = [witver, *five_bit]
+    const = _BECH32_CONST if witver == 0 else _BECH32M_CONST
+    polymod = _bech32_polymod(_bech32_hrp_expand(hrp) + data + [0, 0, 0, 0, 0, 0]) ^ const
+    checksum = [(polymod >> 5 * (5 - i)) & 31 for i in range(6)]
+    return hrp + "1" + "".join(_BECH32_CHARSET[d] for d in data + checksum)
+
+
+def bech32_decode(addr: str) -> tuple[str, int, bytes] | None:
+    """Decode a SegWit Bech32/Bech32m address to ``(hrp, witver, witprog)`` or ``None``."""
+    if any(ord(x) < 33 or ord(x) > 126 for x in addr):
+        return None
+    if addr.lower() != addr and addr.upper() != addr:
+        return None
+    lower = addr.lower()
+    pos = lower.rfind("1")
+    if pos < 1 or pos + 7 > len(lower) or len(lower) > 90:
+        return None
+    hrp = lower[:pos]
+    data_part = lower[pos + 1 :]
+    if any(c not in _BECH32_CHARSET for c in data_part):
+        return None
+    data = [_BECH32_CHARSET.find(c) for c in data_part]
+    polymod = _bech32_polymod(_bech32_hrp_expand(hrp) + data)
+    if polymod == _BECH32_CONST:
+        spec = 0
+    elif polymod == _BECH32M_CONST:
+        spec = 1
+    else:
+        return None
+    if len(data) < 7:
+        return None
+    witver = data[0]
+    if witver > 16:
+        return None
+    if (witver == 0 and spec != 0) or (witver > 0 and spec != 1):
+        return None
+    decoded = _convertbits(data[1:-6], 5, 8, False)
+    if decoded is None or len(decoded) < 2 or len(decoded) > 40:
+        return None
+    if witver == 0 and len(decoded) not in (20, 32):
+        return None
+    return hrp, witver, bytes(decoded)
+
+
+def btc_address(private_key: int) -> str:
+    """BIP-84 native SegWit P2WPKH address (``bc1q…``)."""
+    return bech32_encode("bc", 0, hash160(compressed_public_key(private_key)))
+
+
+def is_valid_btc_address(address: str) -> bool:
+    """Validate mainnet Bitcoin Bech32/Bech32m (``bc1…``) or Base58Check (``1…``, ``3…``)."""
+    decoded = bech32_decode(address)
+    if decoded is not None:
+        hrp, witver, witprog = decoded
+        if hrp != "bc":
+            return False
+        if witver == 0:
+            return len(witprog) in (20, 32)
+        if witver == 1:
+            return len(witprog) == 32
+        return False
+    try:
+        payload = base58check_decode(address)
+    except ValueError:
+        return False
+    return len(payload) == 21 and payload[0] in (0x00, 0x05)
+
+
+# ----------------------------------------------------- Solana (SLIP-0010)
+def derive_ed25519_private_key(seed: bytes, path: str) -> bytes:
+    """SLIP-0010 Ed25519 hardened hierarchical key derivation."""
+    segments = path.strip().split("/")
+    if not segments or segments[0] != "m":
+        raise ValueError(f"Path must start with 'm/': {path!r}")
+    digest = hmac.new(b"ed25519 seed", seed, hashlib.sha512).digest()
+    key, chain_code = digest[:32], digest[32:]
+    for segment in segments[1:]:
+        if not (segment.endswith("'") or segment.endswith("h") or segment.endswith("H")):
+            raise ValueError(f"SLIP-0010 Ed25519 requires hardened path segments: {segment!r}")
+        index = int(segment.rstrip("'hH"))
+        if index < 0 or index >= HARDENED:
+            raise ValueError(f"Invalid path segment: {segment!r}")
+        data = b"\x00" + key + _ser32(index + HARDENED)
+        digest = hmac.new(chain_code, data, hashlib.sha512).digest()
+        key, chain_code = digest[:32], digest[32:]
+    return key
+
+
+def solana_public_key(private_key: int) -> bytes:
+    key_bytes = private_key.to_bytes(32, "big")
+    return ed25519.Ed25519PrivateKey.from_private_bytes(key_bytes).public_key().public_bytes_raw()
+
+
+def solana_address(private_key: int) -> str:
+    return base58_encode(solana_public_key(private_key))
+
+
+def is_valid_solana_address(address: str) -> bool:
+    if not address or not (32 <= len(address) <= 44):
+        return False
+    try:
+        raw = base58_decode(address)
+    except ValueError:
+        return False
+    return len(raw) == 32
+
+
 @dataclass(frozen=True)
 class DerivedAccount:
     address: str
@@ -255,27 +440,55 @@ def derive_tron_account(seed: bytes, index: int) -> DerivedAccount:
     return DerivedAccount(address=tron_address(key), private_key=key, path=path)
 
 
+def derive_btc_account(seed: bytes, index: int) -> DerivedAccount:
+    path = btc_derivation_path(index)
+    key = derive_private_key(seed, path)
+    return DerivedAccount(address=btc_address(key), private_key=key, path=path)
+
+
+def derive_solana_account(seed: bytes, index: int) -> DerivedAccount:
+    path = solana_derivation_path(index)
+    key_bytes = derive_ed25519_private_key(seed, path)
+    key = int.from_bytes(key_bytes, "big")
+    return DerivedAccount(address=solana_address(key), private_key=key, path=path)
+
+
 __all__ = [
     "SECP256K1_N",
     "TEST_MNEMONIC",
     "VALID_STRENGTHS",
     "DerivedAccount",
+    "base58_decode",
+    "base58_encode",
     "base58check_decode",
     "base58check_encode",
+    "bech32_decode",
+    "bech32_encode",
+    "btc_address",
+    "btc_derivation_path",
     "checksum_address",
     "compressed_public_key",
+    "derive_btc_account",
+    "derive_ed25519_private_key",
     "derive_evm_account",
     "derive_private_key",
+    "derive_solana_account",
     "derive_tron_account",
     "entropy_to_mnemonic",
     "evm_address",
     "evm_derivation_path",
     "generate_mnemonic",
+    "hash160",
+    "is_valid_btc_address",
+    "is_valid_solana_address",
     "is_valid_tron_address",
     "keccak256",
     "master_key",
     "mnemonic_to_seed",
     "seed_from_hex",
+    "solana_address",
+    "solana_derivation_path",
+    "solana_public_key",
     "tron_address",
     "tron_address_from_hex",
     "tron_derivation_path",

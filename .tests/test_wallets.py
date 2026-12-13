@@ -500,3 +500,92 @@ async def test_hot_wallet_monitor_flags_low_gas(db, monkeypatch) -> None:  # typ
     result = await service.monitor_hot_wallets()
     assert result["checked"] == len(statuses)
     assert result["low"] == len(statuses)
+
+
+def test_btc_bip84_derivation_and_address_validation() -> None:
+    seed = hd.mnemonic_to_seed(hd.TEST_MNEMONIC)
+    account = hd.derive_btc_account(seed, 0)
+    assert account.path == "m/84'/0'/0'/0/0"
+    assert account.address == "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
+    assert hd.is_valid_btc_address(account.address)
+    # Taproot (bc1p), Legacy (1...), P2SH (3...)
+    assert hd.is_valid_btc_address("bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0")
+    assert hd.is_valid_btc_address("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa")
+    assert hd.is_valid_btc_address("3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy")
+    assert not hd.is_valid_btc_address("bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyX")
+    assert not hd.is_valid_btc_address("tb1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu")
+    assert not hd.is_valid_btc_address("0x9858EfFD232B4033E47d90003D41EC34EcaEda94")
+
+
+def test_btc_p2wpkh_transaction_signing() -> None:
+    from app.modules.wallets import btc
+
+    seed = hd.mnemonic_to_seed(hd.TEST_MNEMONIC)
+    account = hd.derive_btc_account(seed, 0)
+    utxos = [{"txid": "11" * 32, "vout": 0, "value": 100_000, "status": {"confirmed": True}}]
+    raw = btc.build_and_sign_p2wpkh(
+        account.private_key,
+        utxos,
+        "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu",
+        50_000,
+        fee_rate_sat_vb=10,
+    )
+    # SegWit version 2 + marker 0x00 + flag 0x01
+    assert raw[:6] == bytes.fromhex("020000000001")
+    assert len(raw) > 120
+
+
+def test_solana_slip0010_derivation_and_signing() -> None:
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+
+    from app.modules.wallets import solana
+
+    seed = hd.mnemonic_to_seed(hd.TEST_MNEMONIC)
+    acct0 = hd.derive_solana_account(seed, 0)
+    acct1 = hd.derive_solana_account(seed, 1)
+    assert acct0.path == "m/44'/501'/0'/0'"
+    assert acct0.address != acct1.address
+    assert hd.is_valid_solana_address(acct0.address)
+    assert hd.is_valid_solana_address(acct1.address)
+    assert not hd.is_valid_solana_address("0x9858EfFD232B4033E47d90003D41EC34EcaEda94")
+    assert not hd.is_valid_solana_address("short")
+
+    blockhash = hd.base58_encode(b"\x22" * 32)
+    raw = solana.build_and_sign_sol_transfer(acct0.private_key, acct1.address, 1_000_000, blockhash)
+    assert raw[0] == 1
+    sig = raw[1:65]
+    message = raw[65:]
+    pubkey = ed25519.Ed25519PublicKey.from_public_bytes(hd.solana_public_key(acct0.private_key))
+    pubkey.verify(sig, message)  # raises InvalidSignature if invalid
+
+
+async def test_five_coin_networks_and_addresses_api(client, db, user_account) -> None:  # type: ignore[no-untyped-def]
+    headers = user_account["headers"]
+    networks = await client.get(f"{API}/wallets/networks", headers=headers)
+    assert networks.status_code == 200
+    keys = {n["key"] for n in networks.json()}
+    symbols = {a["symbol"] for n in networks.json() for a in n["assets"]}
+    assert {"bitcoin", "ethereum", "bsc", "solana", "tron"} <= keys
+    assert {"BTC", "ETH", "SOL", "BNB", "USDT"} <= symbols
+
+    btc_res = await client.get(f"{API}/wallets/bitcoin/address", headers=headers)
+    assert btc_res.status_code == 200
+    assert btc_res.json()["address"].startswith("bc1q")
+
+    sol_res = await client.get(f"{API}/wallets/solana/address", headers=headers)
+    assert sol_res.status_code == 200
+    assert hd.is_valid_solana_address(sol_res.json()["address"])
+
+    bsc_res = await client.get(f"{API}/wallets/bsc/address", headers=headers)
+    assert bsc_res.status_code == 200
+    assert bsc_res.json()["address"].startswith("0x")
+
+    from app.modules.wallets.service import validate_destination
+
+    assert validate_destination(require_chain("bitcoin"), "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu").startswith("bc1q")
+    assert validate_destination(require_chain("solana"), sol_res.json()["address"]) == sol_res.json()["address"]
+    assert validate_destination(require_chain("bsc"), bsc_res.json()["address"]).startswith("0x")
+    with pytest.raises(ValidationFailedError):
+        validate_destination(require_chain("bitcoin"), "0x9858EfFD232B4033E47d90003D41EC34EcaEda94")
+    with pytest.raises(ValidationFailedError):
+        validate_destination(require_chain("solana"), "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu")

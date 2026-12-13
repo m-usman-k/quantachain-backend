@@ -95,9 +95,14 @@ CATEGORY_META: dict[str, dict[str, str]] = {
 }
 
 EXPLORER_BASES: dict[str, str] = {
+    "bitcoin": "https://mempool.space",
+    "btc": "https://mempool.space",
     "ethereum": "https://etherscan.io",
     "eth": "https://etherscan.io",
     "bsc": "https://bscscan.com",
+    "bnb": "https://bscscan.com",
+    "solana": "https://solscan.io",
+    "sol": "https://solscan.io",
     "polygon": "https://polygonscan.com",
     "matic": "https://polygonscan.com",
     "tron": "https://tronscan.org/#",
@@ -118,11 +123,13 @@ def _explorer_url(chain: str | None, *, tx_hash: str | None = None, address: str
     base = EXPLORER_BASES.get(chain.strip().lower())
     if not base:
         return None
-    is_tron = chain.strip().lower() in ("tron", "trx")
+    low_chain = chain.strip().lower()
+    is_tron = low_chain in ("tron", "trx")
+    is_solana = low_chain in ("solana", "sol")
     if tx_hash:
         return f"{base}/transaction/{tx_hash}" if is_tron else f"{base}/tx/{tx_hash}"
     if address:
-        return f"{base}/address/{address}"
+        return f"{base}/account/{address}" if is_solana else f"{base}/address/{address}"
     return None
 
 

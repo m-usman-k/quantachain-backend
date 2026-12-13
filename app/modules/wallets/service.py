@@ -35,7 +35,7 @@ from app.core.pagination import PageParams
 from app.core.timeutils import utcnow
 from app.integrations.evm import is_address
 from app.modules.auth.models import KycStatus, User
-from app.modules.wallets import evm_tx, hd
+from app.modules.wallets import btc, evm_tx, hd, solana
 from app.modules.wallets.chains import ChainDef, enabled_chains, get_chain, require_chain, rpc_url
 from app.modules.wallets.explorers import build_explorer, from_base_units
 from app.modules.wallets.models import (
@@ -90,6 +90,14 @@ def validate_destination(chain: ChainDef, address: str) -> str:
         if not hd.is_valid_tron_address(address):
             raise ValidationFailedError("Enter a valid TRON (T…) destination address")
         return address
+    if chain.kind == "btc":
+        if not hd.is_valid_btc_address(address):
+            raise ValidationFailedError("Enter a valid Bitcoin (bc1…, 1…, or 3…) destination address")
+        return address
+    if chain.kind == "solana":
+        if not hd.is_valid_solana_address(address):
+            raise ValidationFailedError("Enter a valid Solana destination address")
+        return address
     raise ValidationFailedError(f"Withdrawals are not supported on {chain.name} yet")
 
 
@@ -134,27 +142,44 @@ class WalletService:
             return hd.derive_evm_account(seed, index)
         if chain.kind == "tron":
             return hd.derive_tron_account(seed, index)
+        if chain.kind == "btc":
+            return hd.derive_btc_account(seed, index)
+        if chain.kind == "solana":
+            return hd.derive_solana_account(seed, index)
         raise ValidationFailedError(f"Unsupported network kind '{chain.kind}'")
 
     # ------------------------------------------------------------ signers
     def _hot_wallet_key(self, chain: ChainDef) -> int | None:
-        raw = (
-            self.settings.wallet_evm_hot_wallet_private_key
-            if chain.kind == "evm"
-            else self.settings.wallet_tron_hot_wallet_private_key
-        )
+        if chain.kind == "evm":
+            raw = self.settings.wallet_evm_hot_wallet_private_key
+        elif chain.kind == "btc":
+            raw = self.settings.wallet_btc_hot_wallet_private_key
+        elif chain.kind == "solana":
+            raw = self.settings.wallet_solana_hot_wallet_private_key
+        else:
+            raw = self.settings.wallet_tron_hot_wallet_private_key
         if raw is None:
             return None
         text = raw.get_secret_value().strip().removeprefix("0x")
         if not text:
             return None
         key = int(text, 16)
+        if chain.kind == "solana":
+            if key <= 0 or len(text) > 64:
+                raise ValidationFailedError("Configured Solana hot wallet private key is invalid")
+            return key
         if key <= 0 or key >= hd.SECP256K1_N:
             raise ValidationFailedError("Configured hot wallet private key is out of range")
         return key
 
     def _address_for_key(self, chain: ChainDef, key: int) -> str:
-        return hd.evm_address(key) if chain.kind == "evm" else hd.tron_address(key)
+        if chain.kind == "evm":
+            return hd.evm_address(key)
+        if chain.kind == "btc":
+            return hd.btc_address(key)
+        if chain.kind == "solana":
+            return hd.solana_address(key)
+        return hd.tron_address(key)
 
     def hot_wallet_address(self, chain: ChainDef) -> str | None:
         key = self._hot_wallet_key(chain)
@@ -677,6 +702,10 @@ class WalletService:
         try:
             if chain.kind == "evm":
                 tx_hash = await self._broadcast_evm(request, chain)
+            elif chain.kind == "btc":
+                tx_hash = await self._broadcast_btc(request, chain)
+            elif chain.kind == "solana":
+                tx_hash = await self._broadcast_solana(request, chain)
             else:
                 tx_hash = await self._broadcast_tron(request, chain)
         except Exception as exc:
@@ -728,6 +757,10 @@ class WalletService:
             try:
                 if chain.kind == "evm":
                     outcome = await self._check_evm(request, chain)
+                elif chain.kind == "btc":
+                    outcome = await self._check_btc(request, chain)
+                elif chain.kind == "solana":
+                    outcome = await self._check_solana(request, chain)
                 else:
                     outcome = await self._check_tron(request, chain)
             except AppError as exc:
@@ -780,6 +813,37 @@ class WalletService:
                 return None
             head = await client.current_block()
             return "confirmed" if head - int(block) >= chain.confirmations else None
+        finally:
+            await client.aclose()
+
+    async def _check_btc(self, request: WithdrawalRequest, chain: ChainDef) -> str | None:
+        client = btc.BitcoinClient(self.settings)
+        try:
+            tx = await client.transaction(request.tx_hash or "")
+            if not tx:
+                return None
+            status = tx.get("status") or {}
+            if not status.get("confirmed"):
+                return None
+            block_height = int(status.get("block_height") or 0)
+            if block_height <= 0:
+                return None
+            tip = await client.tip_height()
+            return "confirmed" if (tip - block_height + 1) >= chain.confirmations else None
+        finally:
+            await client.aclose()
+
+    async def _check_solana(self, request: WithdrawalRequest, chain: ChainDef) -> str | None:
+        client = solana.SolanaClient(self.settings)
+        try:
+            status = await client.get_signature_status(request.tx_hash or "")
+            if not status:
+                return None
+            if status.get("err") is not None:
+                return "failed"
+            if status.get("confirmationStatus") == "finalized":
+                return "confirmed"
+            return None
         finally:
             await client.aclose()
 
@@ -863,6 +927,33 @@ class WalletService:
         finally:
             await client.aclose()
 
+    async def _broadcast_btc(self, request: WithdrawalRequest, chain: ChainDef) -> str:
+        derived = await self._signer(chain, request.user_id)
+        amount_sats = round(request.net_amount * 10**chain.native_decimals)
+        if amount_sats <= 0:
+            raise ValidationFailedError("Withdrawal amount rounds to zero on-chain")
+        client = btc.BitcoinClient(self.settings)
+        try:
+            utxos = await client.utxos(derived.address)
+            fee_rate = await client.recommended_fee_rate()
+            raw = btc.build_and_sign_p2wpkh(derived.private_key, utxos, request.to_address, amount_sats, fee_rate)
+            return await client.broadcast(raw.hex())
+        finally:
+            await client.aclose()
+
+    async def _broadcast_solana(self, request: WithdrawalRequest, chain: ChainDef) -> str:
+        derived = await self._signer(chain, request.user_id)
+        lamports = round(request.net_amount * 10**chain.native_decimals)
+        if lamports <= 0:
+            raise ValidationFailedError("Withdrawal amount rounds to zero on-chain")
+        client = solana.SolanaClient(self.settings)
+        try:
+            blockhash = await client.get_latest_blockhash()
+            raw = solana.build_and_sign_sol_transfer(derived.private_key, request.to_address, lamports, blockhash)
+            return await client.send_transaction(raw)
+        finally:
+            await client.aclose()
+
     # --------------------------------------------------------------- sweeps
     async def sweep(self) -> dict[str, Any]:
         """Consolidate user deposit balances into the hot wallet. Disabled unless ``WALLET_AUTO_SWEEP``."""
@@ -896,6 +987,10 @@ class WalletService:
     async def _sweep_address(self, chain: ChainDef, hot: str, row: WalletAddress) -> int:
         if chain.kind == "evm":
             return await self._sweep_evm(chain, hot, row)
+        if chain.kind == "btc":
+            return await self._sweep_btc(chain, hot, row)
+        if chain.kind == "solana":
+            return await self._sweep_solana(chain, hot, row)
         return await self._sweep_tron(chain, hot, row)
 
     async def _sweep_evm(self, chain: ChainDef, hot: str, row: WalletAddress) -> int:
@@ -961,6 +1056,43 @@ class WalletService:
         finally:
             await client.aclose()
         return moved
+
+    async def _sweep_btc(self, chain: ChainDef, hot: str, row: WalletAddress) -> int:
+        derived = self._derive(chain, self._seed(), row.derivation_index)
+        client = btc.BitcoinClient(self.settings)
+        try:
+            utxos = await client.utxos(row.address)
+            if not utxos:
+                return 0
+            total = sum(int(u.get("value") or 0) for u in utxos)
+            if from_base_units(total, chain.native_decimals) < self.settings.wallet_sweep_min_native:
+                return 0
+            fee_rate = await client.recommended_fee_rate()
+            est_fee = max(141, (11 + 68 * len(utxos) + 31) * fee_rate)
+            send_sats = total - est_fee
+            if send_sats < btc.DUST_LIMIT_SATS:
+                return 0
+            raw = btc.build_and_sign_p2wpkh(derived.private_key, utxos, hot, send_sats, fee_rate)
+            await client.broadcast(raw.hex())
+            return 1
+        finally:
+            await client.aclose()
+
+    async def _sweep_solana(self, chain: ChainDef, hot: str, row: WalletAddress) -> int:
+        derived = self._derive(chain, self._seed(), row.derivation_index)
+        client = solana.SolanaClient(self.settings)
+        try:
+            lamports = await client.get_balance(row.address)
+            fee_reserve = 5_000  # 0.000005 SOL base tx fee
+            send_lamports = lamports - fee_reserve
+            if send_lamports <= 0 or from_base_units(send_lamports, chain.native_decimals) < self.settings.wallet_sweep_min_native:
+                return 0
+            blockhash = await client.get_latest_blockhash()
+            raw = solana.build_and_sign_sol_transfer(derived.private_key, hot, send_lamports, blockhash)
+            await client.send_transaction(raw)
+            return 1
+        finally:
+            await client.aclose()
 
     # ---------------------------------------------------------- gas station
     def _topup_cooling_down(self, address: str) -> bool:
@@ -1039,6 +1171,18 @@ class WalletService:
                 return from_base_units(await self._evm_balance(rpc, address), chain.native_decimals)
             finally:
                 await rpc.aclose()
+        if chain.kind == "btc":
+            client = btc.BitcoinClient(self.settings)
+            try:
+                return from_base_units(await client.address_balance(address), chain.native_decimals)
+            finally:
+                await client.aclose()
+        if chain.kind == "solana":
+            client = solana.SolanaClient(self.settings)
+            try:
+                return from_base_units(await client.get_balance(address), chain.native_decimals)
+            finally:
+                await client.aclose()
         client = TronClient(self.settings)
         try:
             return from_base_units(await client.native_balance(address), chain.native_decimals)

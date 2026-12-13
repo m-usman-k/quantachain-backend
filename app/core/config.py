@@ -175,18 +175,24 @@ class Settings(BaseSettings):
     wallet_quote_network: str = "ethereum"  # network that receives trading proceeds
     wallet_networks: str | None = None  # comma list of enabled chain keys; empty/None = all
     # Per-network RPC overrides (public defaults live in modules/wallets/chains.py)
+    wallet_rpc_url_bitcoin: str | None = None
     wallet_rpc_url_ethereum: str | None = None
     wallet_rpc_url_bsc: str | None = None
+    wallet_rpc_url_solana: str | None = None
     wallet_rpc_url_polygon: str | None = None
     wallet_rpc_url_arbitrum: str | None = None
     wallet_rpc_url_optimism: str | None = None
     wallet_rpc_url_base: str | None = None
+    bitcoin_api_url: str = "https://mempool.space/api"
+    solana_rpc_url: str = "https://api.mainnet-beta.solana.com"
     tron_api_url: str = "https://api.trongrid.io"
     tron_api_key: SecretStr | None = None
     tron_fee_limit_sun: int = 40_000_000  # max TRX (in sun) burned per TRC-20 transfer
     # Hot wallets: receive swept deposits and sign withdrawals. When unset, withdrawals
     # are signed from the user's own derived deposit key instead (no sweeping).
+    wallet_btc_hot_wallet_private_key: SecretStr | None = None  # hex; Bitcoin hot wallet
     wallet_evm_hot_wallet_private_key: SecretStr | None = None  # 0x… hex; one key for all EVM chains
+    wallet_solana_hot_wallet_private_key: SecretStr | None = None  # 32-byte hex seed; Solana hot wallet
     wallet_tron_hot_wallet_private_key: SecretStr | None = None  # hex; TRON hot wallet
     # Automatic sweeping of user deposit balances into the hot wallet.
     wallet_auto_sweep: bool = False

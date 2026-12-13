@@ -26,7 +26,7 @@ class TokenDef:
 class ChainDef:
     key: str
     name: str
-    kind: str  # "evm" | "tron"
+    kind: str  # "evm" | "tron" | "btc" | "solana"
     coin_type: int  # BIP44 coin type
     native_symbol: str
     native_decimals: int
@@ -51,6 +51,20 @@ class ChainDef:
 
 
 CHAINS: dict[str, ChainDef] = {
+    "bitcoin": ChainDef(
+        key="bitcoin",
+        name="Bitcoin",
+        kind="btc",
+        coin_type=0,
+        native_symbol="BTC",
+        native_decimals=8,
+        chain_id=None,
+        explorer="https://mempool.space",
+        confirmations=3,
+        rpc_default="https://mempool.space/api",
+        hot_wallet_min_native=0.0005,
+        tokens=(),
+    ),
     "ethereum": ChainDef(
         key="ethereum",
         name="Ethereum",
@@ -82,6 +96,20 @@ CHAINS: dict[str, ChainDef] = {
             TokenDef("USDT", "0x55d398326f99059ff775485246999027b3197955", 18),
             TokenDef("USDC", "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d", 18),
         ),
+    ),
+    "solana": ChainDef(
+        key="solana",
+        name="Solana",
+        kind="solana",
+        coin_type=501,
+        native_symbol="SOL",
+        native_decimals=9,
+        chain_id=None,
+        explorer="https://solscan.io",
+        confirmations=32,
+        rpc_default="https://api.mainnet-beta.solana.com",
+        hot_wallet_min_native=0.05,
+        tokens=(),
     ),
     "polygon": ChainDef(
         key="polygon",
