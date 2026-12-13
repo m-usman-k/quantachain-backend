@@ -146,6 +146,11 @@ def test_base_email_severity_badges(severity: str) -> None:
     )
     assert severity.upper() in text
     assert severity.upper() in html_out
+    assert "#0b0d10" in html_out
+    assert "#12151a" in html_out
+    assert "#10b981" in html_out
+    assert "#06140e" in html_out
+    assert "quantachain" in html_out
 
 
 @pytest.mark.parametrize(

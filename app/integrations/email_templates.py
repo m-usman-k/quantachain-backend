@@ -8,31 +8,31 @@ from typing import Any
 
 SEVERITY_STYLES: dict[str, dict[str, str]] = {
     "critical": {
-        "accent": "#DC2626",
-        "bg": "#FEF2F2",
-        "border": "#FECACA",
-        "text": "#991B1B",
+        "accent": "#f87171",
+        "bg": "#2a161a",
+        "border": "#5c262d",
+        "text": "#f87171",
         "label": "CRITICAL",
     },
     "warning": {
-        "accent": "#D97706",
-        "bg": "#FFFBEB",
-        "border": "#FDE68A",
-        "text": "#92400E",
+        "accent": "#fbbf24",
+        "bg": "#2a2112",
+        "border": "#594218",
+        "text": "#fbbf24",
         "label": "WARNING",
     },
     "info": {
-        "accent": "#0284C7",
-        "bg": "#F0F9FF",
-        "border": "#BAE6FD",
-        "text": "#075985",
+        "accent": "#38bdf8",
+        "bg": "#10232f",
+        "border": "#1e4a63",
+        "text": "#38bdf8",
         "label": "INFO",
     },
     "success": {
-        "accent": "#059669",
-        "bg": "#ECFDF5",
-        "border": "#A7F3D0",
-        "text": "#065F46",
+        "accent": "#34d399",
+        "bg": "#0e271f",
+        "border": "#1b523f",
+        "text": "#34d399",
         "label": "SUCCESS",
     },
 }
@@ -215,17 +215,17 @@ def render_base_email(
     if details:
         rows_html = []
         for idx, (k, v) in enumerate(details):
-            bg = "#F8FAFC" if idx % 2 == 0 else "#FFFFFF"
+            bg = "#191d24" if idx % 2 == 0 else "#12151a"
             mono = "font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px;" if _is_mono_key(k) else ""
             rows_html.append(
                 f'<tr>'
-                f'<td style="padding: 9px 12px; background-color: {bg}; border-bottom: 1px solid #E2E8F0; color: #475569; font-size: 12px; font-weight: 600; width: 34%; vertical-align: top;">{html.escape(k)}</td>'
-                f'<td style="padding: 9px 12px; background-color: {bg}; border-bottom: 1px solid #E2E8F0; color: #0F172A; font-size: 13px; {mono} word-break: break-all; vertical-align: top;">{html.escape(v)}</td>'
+                f'<td style="padding: 9px 12px; background-color: {bg}; border-bottom: 1px solid #232933; color: #8b95a7; font-size: 12px; font-weight: 600; width: 34%; vertical-align: top;">{html.escape(k)}</td>'
+                f'<td style="padding: 9px 12px; background-color: {bg}; border-bottom: 1px solid #232933; color: #f1f5f9; font-size: 13px; {mono} word-break: break-all; vertical-align: top;">{html.escape(v)}</td>'
                 f'</tr>'
             )
         details_html = (
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
-            'style="margin: 18px 0; border: 1px solid #E2E8F0; border-radius: 8px; border-collapse: separate; overflow: hidden;">'
+            'style="margin: 18px 0; border: 1px solid #232933; border-radius: 10px; border-collapse: separate; overflow: hidden;">'
             + "".join(rows_html)
             + "</table>"
         )
@@ -233,33 +233,33 @@ def render_base_email(
     grid_html = ""
     if table_headers and table_rows:
         th_cells = "".join(
-            f'<th align="left" style="padding: 9px 10px; background-color: #F1F5F9; border-bottom: 1px solid #CBD5E1; color: #334155; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;">{html.escape(h)}</th>'
+            f'<th align="left" style="padding: 9px 10px; background-color: #191d24; border-bottom: 1px solid #353d4b; color: #cbd5e1; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;">{html.escape(h)}</th>'
             for h in table_headers
         )
         tr_cells = []
         for idx, r in enumerate(table_rows):
-            bg = "#FFFFFF" if idx % 2 == 0 else "#F8FAFC"
+            bg = "#12151a" if idx % 2 == 0 else "#191d24"
             tds = "".join(
-                f'<td style="padding: 8px 10px; background-color: {bg}; border-bottom: 1px solid #E2E8F0; color: #0F172A; font-size: 12px; word-break: break-all;">{html.escape(c)}</td>'
+                f'<td style="padding: 8px 10px; background-color: {bg}; border-bottom: 1px solid #232933; color: #f1f5f9; font-size: 12px; word-break: break-all;">{html.escape(c)}</td>'
                 for c in r
             )
             tr_cells.append(f"<tr>{tds}</tr>")
         grid_html = (
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
-            'style="margin: 18px 0; border: 1px solid #E2E8F0; border-radius: 8px; border-collapse: separate; overflow: hidden;">'
+            'style="margin: 18px 0; border: 1px solid #232933; border-radius: 10px; border-collapse: separate; overflow: hidden;">'
             f"<thead><tr>{th_cells}</tr></thead><tbody>{''.join(tr_cells)}</tbody></table>"
         )
 
     links_html = ""
     if links:
         link_items = " &nbsp;|&nbsp; ".join(
-            f'<a href="{html.escape(url, quote=True)}" style="color: #0284C7; text-decoration: none; font-weight: 600;">{html.escape(lbl)} &rarr;</a>'
+            f'<a href="{html.escape(url, quote=True)}" style="color: #34d399; text-decoration: none; font-weight: 600;">{html.escape(lbl)} &rarr;</a>'
             for lbl, url in links
         )
-        links_html = f'<p style="margin: 0 0 16px 0; font-size: 12px; color: #475569;">Explorer / References: {link_items}</p>'
+        links_html = f'<p style="margin: 0 0 16px 0; font-size: 12px; color: #8b95a7;">Explorer / References: {link_items}</p>'
 
     extra_note_html = (
-        f'<p style="margin: 8px 0 0 0; font-size: 11px; color: #64748B;">{html.escape(extra_footer_note)}</p>'
+        f'<p style="margin: 8px 0 0 0; font-size: 11px; color: #8b95a7;">{html.escape(extra_footer_note)}</p>'
         if extra_footer_note
         else ""
     )
@@ -267,24 +267,33 @@ def render_base_email(
     html_doc = f"""<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
-<body style="margin: 0; padding: 0; background-color: #F1F5F9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #0F172A;">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #F1F5F9; padding: 28px 12px;">
+<body style="margin: 0; padding: 0; background-color: #0b0d10; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #f1f5f9;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #0b0d10; padding: 28px 12px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width: 600px; width: 100%; background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden;">
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width: 600px; width: 100%; background-color: #12151a; border: 1px solid #232933; border-radius: 14px; overflow: hidden;">
           <tr>
             <td style="height: 4px; background-color: {sev['accent']}; font-size: 0; line-height: 0;">&nbsp;</td>
           </tr>
           <tr>
-            <td style="background-color: #0F172A; padding: 20px 28px;">
+            <td style="background-color: #090b0e; border-bottom: 1px solid #232933; padding: 20px 28px;">
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
                 <tr>
                   <td align="left" style="vertical-align: middle;">
-                    <span style="font-size: 18px; font-weight: 700; color: #FFFFFF; letter-spacing: 0.02em;">QuantaChain</span>
-                    <span style="display: block; font-size: 11px; color: #94A3B8; margin-top: 2px;">Cryptocurrency Intelligence &amp; Risk Monitoring</span>
+                    <table role="presentation" cellpadding="0" cellspacing="0">
+                      <tr>
+                        <td style="vertical-align: middle; padding-right: 10px;">
+                          <div style="width: 30px; height: 30px; line-height: 30px; text-align: center; border-radius: 9px; background-color: #1a3229; border: 1px solid #2d5c4a; color: #34d399; font-size: 15px; font-weight: 800;">Q</div>
+                        </td>
+                        <td style="vertical-align: middle;">
+                          <span style="font-size: 18px; font-weight: 700; color: #f1f5f9; letter-spacing: -0.02em;">quantachain</span>
+                          <span style="display: block; font-size: 11px; color: #8b95a7; margin-top: 2px;">Cryptocurrency Intelligence &amp; Risk Monitoring</span>
+                        </td>
+                      </tr>
+                    </table>
                   </td>
                   <td align="right" style="vertical-align: middle;">
-                    <span style="display: inline-block; padding: 4px 10px; border-radius: 999px; background-color: #1E293B; border: 1px solid #334155; color: #E2E8F0; font-size: 10px; font-weight: 700; letter-spacing: 0.06em;">{e_env}</span>
+                    <span style="display: inline-block; padding: 4px 10px; border-radius: 999px; background-color: #191d24; border: 1px solid #353d4b; color: #34d399; font-size: 10px; font-weight: 700; letter-spacing: 0.06em;">{e_env}</span>
                   </td>
                 </tr>
               </table>
@@ -295,36 +304,36 @@ def render_base_email(
               <div style="margin-bottom: 14px;">
                 <span style="display: inline-block; padding: 4px 11px; border-radius: 999px; background-color: {sev['bg']}; border: 1px solid {sev['border']}; color: {sev['text']}; font-size: 11px; font-weight: 700; letter-spacing: 0.05em;">{e_badge}</span>
               </div>
-              <h1 style="margin: 0 0 12px 0; font-size: 20px; line-height: 1.35; font-weight: 700; color: #0F172A;">{e_title}</h1>
-              <p style="margin: 0 0 10px 0; font-size: 14px; line-height: 1.6; color: #334155;">{e_greeting}</p>
-              <p style="margin: 0 0 16px 0; font-size: 14px; line-height: 1.65; color: #334155;">{e_body}</p>
+              <h1 style="margin: 0 0 12px 0; font-size: 20px; line-height: 1.35; font-weight: 700; color: #f1f5f9;">{e_title}</h1>
+              <p style="margin: 0 0 10px 0; font-size: 14px; line-height: 1.6; color: #cbd5e1;">{e_greeting}</p>
+              <p style="margin: 0 0 16px 0; font-size: 14px; line-height: 1.65; color: #cbd5e1;">{e_body}</p>
               {details_html}
               {grid_html}
               {links_html}
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin: 16px 0 22px 0; background-color: #F8FAFC; border-left: 3px solid {sev['accent']}; border-radius: 4px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin: 16px 0 22px 0; background-color: #191d24; border: 1px solid #232933; border-left: 3px solid {sev['accent']}; border-radius: 8px;">
                 <tr>
                   <td style="padding: 12px 14px;">
-                    <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #475569; margin-bottom: 4px;">Recommended Next Steps</div>
-                    <div style="font-size: 13px; line-height: 1.55; color: #1E293B;">{e_guidance}</div>
+                    <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #34d399; margin-bottom: 4px;">Recommended Next Steps</div>
+                    <div style="font-size: 13px; line-height: 1.55; color: #cbd5e1;">{e_guidance}</div>
                   </td>
                 </tr>
               </table>
               <table role="presentation" cellpadding="0" cellspacing="0" style="margin: 0 0 8px 0;">
                 <tr>
-                  <td align="center" style="border-radius: 8px; background-color: #0F172A;">
-                    <a href="{e_cta_url}" style="display: inline-block; padding: 12px 22px; font-size: 13px; font-weight: 700; color: #FFFFFF; text-decoration: none; border-radius: 8px;">{e_cta_label} &rarr;</a>
+                  <td align="center" style="border-radius: 10px; background-color: #10b981; background: linear-gradient(155deg, #22c55e, #10b981);">
+                    <a href="{e_cta_url}" style="display: inline-block; padding: 12px 22px; font-size: 13px; font-weight: 700; color: #06140e; text-decoration: none; border-radius: 10px;">{e_cta_label} &rarr;</a>
                   </td>
                 </tr>
               </table>
             </td>
           </tr>
           <tr>
-            <td style="background-color: #F8FAFC; border-top: 1px solid #E2E8F0; padding: 16px 28px;">
-              <p style="margin: 0 0 6px 0; font-size: 11px; color: #64748B;">Event Timestamp: <strong>{e_ts}</strong></p>
-              <p style="margin: 0; font-size: 11px; color: #64748B;">
-                <a href="{e_home_url}" style="color: #0284C7; text-decoration: none;">Open Dashboard</a>
+            <td style="background-color: #090b0e; border-top: 1px solid #232933; padding: 16px 28px;">
+              <p style="margin: 0 0 6px 0; font-size: 11px; color: #8b95a7;">Event Timestamp: <strong style="color: #cbd5e1;">{e_ts}</strong></p>
+              <p style="margin: 0; font-size: 11px; color: #8b95a7;">
+                <a href="{e_home_url}" style="color: #34d399; text-decoration: none;">Open Dashboard</a>
                 &nbsp;&middot;&nbsp;
-                <a href="{e_settings_url}" style="color: #0284C7; text-decoration: none;">Manage Alert Preferences</a>
+                <a href="{e_settings_url}" style="color: #34d399; text-decoration: none;">Manage Alert Preferences</a>
               </p>
               {extra_note_html}
             </td>
