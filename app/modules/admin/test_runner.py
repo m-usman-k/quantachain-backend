@@ -250,15 +250,14 @@ class TestRunnerService:
         self.settings = settings or get_settings()
         self.runs = TestRunRepository(db)
 
-    async def _collect_pytest_dir(self, cwd: str, prefix: str = "") -> dict[str, list[str]]:
+    async def _collect_pytest_dir(self, cwd: str, prefix: str = "", target_path: str | None = None) -> dict[str, list[str]]:
         env = os.environ.copy()
         env.setdefault("PYTHONPATH", os.getcwd())
+        cmd = [sys.executable, "-m", "pytest", "--collect-only", "-q"]
+        if target_path:
+            cmd.append(target_path)
         proc = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            "pytest",
-            "--collect-only",
-            "-q",
+            *cmd,
             cwd=cwd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -287,7 +286,7 @@ class TestRunnerService:
         if web_dir is not None:
             pw_dir = web_dir / "e2e" / "playwright"
             if pw_dir.is_dir():
-                pw_mods = await self._collect_pytest_dir(str(web_dir), prefix="playwright::")
+                pw_mods = await self._collect_pytest_dir(str(web_dir), prefix="playwright::", target_path="e2e/playwright")
                 pw_found = {k: v for k, v in pw_mods.items() if "playwright" in k}
                 if not pw_found:
                     pw_file = pw_dir / "test_playwright_e2e.py"
@@ -296,7 +295,7 @@ class TestRunnerService:
                 modules_map.update(pw_found)
             sel_dir = web_dir / "e2e" / "selenium"
             if sel_dir.is_dir():
-                sel_mods = await self._collect_pytest_dir(str(web_dir), prefix="selenium::")
+                sel_mods = await self._collect_pytest_dir(str(web_dir), prefix="selenium::", target_path="e2e/selenium")
                 sel_found = {k: v for k, v in sel_mods.items() if "selenium" in k}
                 if not sel_found:
                     sel_file = sel_dir / "test_selenium_e2e.py"
