@@ -216,6 +216,9 @@ def test_signup_otp_email_renders_dark_emerald_code_box() -> None:
         frontend_url="https://16.16.208.80.nip.io",
     )
     assert "739204" in text
-    assert "739204" in html_out
-    assert "10 minutes" in html_out
-    assert "Verify Your QuantaChain Account" in html_out
+    body_html = html_out.split("</head>", 1)[-1]
+    assert "739204" in body_html
+    assert "ACCOUNT VERIFICATION" in body_html
+    assert "SYSTEM HEALTH" not in body_html
+    assert "10 min" in body_html
+    assert "Verify Your QuantaChain Account" in body_html
