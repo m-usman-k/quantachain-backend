@@ -13,6 +13,7 @@ from app.core.pagination import Page, Pagination
 from app.integrations.fcm import FCMClient
 from app.modules.admin.monitoring import SystemMonitor
 from app.modules.admin.schemas import (
+    AdminGlobalSearchOut,
     AdminOverview,
     AlertConfigOut,
     AlertTestOut,
@@ -428,3 +429,18 @@ async def get_test_run(run_id: str, db: DB, settings: SettingsDep, _: AdminUser)
     from app.modules.admin.test_runner import TestRunnerService
 
     return await TestRunnerService(db, settings).get_run(run_id)
+
+
+# ----------------------------------------------------------- Global Search
+@router.get(
+    "/search",
+    response_model=AdminGlobalSearchOut,
+    summary="Search across every admin resource, collection, test, and log",
+)
+async def global_search(
+    service: Service,
+    q: Annotated[str, Query(min_length=1, max_length=200)],
+    category: Annotated[str | None, Query()] = None,
+    limit_per_group: Annotated[int, Query(ge=1, le=50)] = 10,
+) -> AdminGlobalSearchOut:
+    return await service.global_search(q=q, category=category, limit_per_group=limit_per_group)

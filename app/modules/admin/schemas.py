@@ -284,4 +284,33 @@ class TestRunRequest(BaseModel):
     target: str | None = Field(default=None, max_length=256)
 
 
+class AdminSearchHit(BaseModel):
+    id: str
+    category: str
+    collection: str | None = None
+    title: str
+    subtitle: str | None = None
+    badge: str | None = None
+    matched_field: str | None = None
+    snippet: str | None = None
+    href: str
+    timestamp: str | None = None
+    raw: dict[str, Any] = Field(default_factory=dict)
+
+
+class AdminSearchGroup(BaseModel):
+    key: str
+    label: str
+    count: int
+    href: str
+    items: list[AdminSearchHit] = Field(default_factory=list)
+
+
+class AdminGlobalSearchOut(BaseModel):
+    query: str
+    total_matches: int
+    took_ms: float
+    groups: list[AdminSearchGroup] = Field(default_factory=list)
+
+
 __all__ = [name for name in globals() if name[0].isupper()]

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
+import re
+import time
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import quote_plus
 
 from pymongo import DESCENDING
 from pymongo.asynchronous.database import AsyncDatabase
@@ -23,7 +27,10 @@ from app.db.mongo import mongo
 from app.modules.admin.controls import ModelControl, ModelControlService
 from app.modules.admin.monitoring import SystemMonitor, collect_system_metrics
 from app.modules.admin.schemas import (
+    AdminGlobalSearchOut,
     AdminOverview,
+    AdminSearchGroup,
+    AdminSearchHit,
     ApiHealth,
     DatabaseHealth,
     DatasetCollectionInfo,
@@ -869,6 +876,759 @@ class AdminService:
             sources=sources,
             generated_at=now,
         )
+
+    # --------------------------------------------------------- Global Search
+    @classmethod
+    def _match_snippet(cls, doc: dict[str, Any], q_lower: str) -> tuple[str | None, str | None]:
+        for key, val in doc.items():
+            if key in cls._REDACT_KEYS:
+                continue
+            if isinstance(val, str):
+                idx = val.lower().find(q_lower)
+                if idx != -1:
+                    start = max(0, idx - 40)
+                    snippet = val[start : start + 160]
+                    if start > 0:
+                        snippet = "..." + snippet
+                    if start + 160 < len(val):
+                        snippet += "..."
+                    return key, snippet
+            elif isinstance(val, (int, float, bool)):
+                s = str(val)
+                if q_lower in s.lower():
+                    return key, s[:160]
+            elif isinstance(val, list):
+                joined = ", ".join(str(x) for x in val[:20])
+                if q_lower in joined.lower():
+                    return key, joined[:160]
+            elif isinstance(val, dict):
+                sub_key, sub_snip = cls._match_snippet(val, q_lower)
+                if sub_key:
+                    return f"{key}.{sub_key}", sub_snip
+        return None, None
+
+    @staticmethod
+    def _doc_timestamp(doc: dict[str, Any]) -> str | None:
+        for k in (
+            "created_at",
+            "updated_at",
+            "submitted_at",
+            "published_at",
+            "posted_at",
+            "block_time",
+            "triggered_at",
+            "last_run_at",
+            "last_login_at",
+            "ts",
+        ):
+            val = doc.get(k)
+            if val:
+                return str(val)
+        return None
+
+    async def _search_collection(
+        self,
+        collection: str,
+        fields: list[str],
+        regex: str,
+        q_raw: str,
+        limit: int,
+        *,
+        include_object_id: bool = False,
+        sort_field: str = "_id",
+    ) -> tuple[int, list[dict[str, Any]]]:
+        try:
+            col = self.db[collection]
+            or_clauses: list[dict[str, Any]] = [{f: {"$regex": regex, "$options": "i"}} for f in fields]
+            if include_object_id:
+                from bson import ObjectId
+
+                if ObjectId.is_valid(q_raw):
+                    or_clauses.append({"_id": ObjectId(q_raw)})
+            filt: dict[str, Any] = {"$or": or_clauses} if len(or_clauses) > 1 else or_clauses[0]
+            total = await col.count_documents(filt)
+            if total == 0:
+                return 0, []
+            docs = await col.find(filt).sort(sort_field, DESCENDING).limit(limit).to_list(length=limit)
+            return total, [self._sanitize_doc(d) for d in docs]
+        except Exception:
+            return 0, []
+
+    async def _search_multi_collections(
+        self,
+        specs: list[tuple[str, list[str], str]],
+        regex: str,
+        q_raw: str,
+        limit_per_group: int,
+    ) -> list[tuple[str, str, int, list[dict[str, Any]]]]:
+        per_col_limit = max(2, limit_per_group)
+        tasks = [
+            self._search_collection(col, fields, regex, q_raw, per_col_limit, sort_field=sort_f)
+            for col, fields, sort_f in specs
+        ]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        out: list[tuple[str, str, int, list[dict[str, Any]]]] = []
+        for (col, _, _), res in zip(specs, results, strict=False):
+            if isinstance(res, tuple):
+                total, docs = res
+                if total > 0:
+                    out.append((col, col, total, docs))
+        return out
+
+    async def global_search(
+        self,
+        q: str,
+        *,
+        category: str | None = None,
+        limit_per_group: int = 10,
+    ) -> AdminGlobalSearchOut:
+        t0 = time.perf_counter()
+        q_raw = q.strip()
+        if not q_raw:
+            return AdminGlobalSearchOut(query="", total_matches=0, took_ms=0.0, groups=[])
+
+        regex = re.escape(q_raw)
+        q_lower = q_raw.lower()
+        url_q = quote_plus(q_raw)
+        cat_filter = category.strip().lower() if category and category.strip().lower() != "all" else None
+
+        explicit_collections = {
+            Collections.USERS,
+            Collections.KYC_SUBMISSIONS,
+            Collections.WITHDRAWAL_REQUESTS,
+            Collections.WALLET_ADDRESSES,
+            Collections.WALLET_ACCOUNTS,
+            Collections.WALLET_TRANSACTIONS,
+            Collections.ORDERS,
+            Collections.FILLS,
+            Collections.POSITIONS,
+            Collections.PAPER_ACCOUNTS,
+            Collections.AUDIT_LOGS,
+            Collections.NEWS_ARTICLES,
+            Collections.SOCIAL_POSTS,
+            Collections.FRAUD_ALERTS,
+            Collections.CONTRACT_SCANS,
+            Collections.WALLET_BLACKLIST,
+            Collections.WHALE_TRANSFERS,
+            Collections.PROJECT_SCORES,
+            Collections.PREDICTIONS,
+            Collections.TRADE_SIGNALS,
+            Collections.REPORTS,
+            Collections.CHAT_SESSIONS,
+            Collections.GEO_EVENTS,
+            Collections.SCHEDULER_JOBS,
+            Collections.INGESTION_SOURCES,
+            Collections.INGESTION_LOGS,
+            Collections.MODEL_CONTROLS,
+            Collections.ML_MODELS,
+            Collections.TEST_RUNS,
+        }
+
+        def _wants(key: str) -> bool:
+            return cat_filter is None or cat_filter == key
+
+        def _make_hit(
+            *,
+            doc: dict[str, Any],
+            cat_key: str,
+            collection: str | None,
+            title: str,
+            subtitle: str | None,
+            badge: str | None,
+            href: str,
+        ) -> AdminSearchHit:
+            m_field, m_snip = self._match_snippet(doc, q_lower)
+            return AdminSearchHit(
+                id=str(doc.get("_id") or doc.get("id") or doc.get("name") or doc.get("run_id") or title),
+                category=cat_key,
+                collection=collection,
+                title=title[:140] if title else "(untitled)",
+                subtitle=subtitle[:180] if subtitle else None,
+                badge=badge,
+                matched_field=m_field,
+                snippet=m_snip,
+                href=href,
+                timestamp=self._doc_timestamp(doc),
+                raw=doc,
+            )
+
+        async def _search_users() -> AdminSearchGroup | None:
+            if not _wants("users"):
+                return None
+            total, docs = await self._search_collection(
+                Collections.USERS,
+                ["email", "full_name", "role", "kyc_status"],
+                regex,
+                q_raw,
+                limit_per_group,
+                include_object_id=True,
+                sort_field="created_at",
+            )
+            if total == 0:
+                return None
+            hits = [
+                _make_hit(
+                    doc=d,
+                    cat_key="users",
+                    collection=Collections.USERS,
+                    title=str(d.get("email") or d.get("_id") or ""),
+                    subtitle=f"{d.get('full_name') or 'No name'} - role: {d.get('role', 'user')} - KYC: {d.get('kyc_status', 'not_submitted')}",
+                    badge=str(d.get("role") or "user").upper(),
+                    href="/admin/users",
+                )
+                for d in docs
+            ]
+            return AdminSearchGroup(key="users", label="Users", count=total, href="/admin/users", items=hits)
+
+        async def _search_kyc() -> AdminSearchGroup | None:
+            if not _wants("kyc"):
+                return None
+            total, docs = await self._search_collection(
+                Collections.KYC_SUBMISSIONS,
+                ["user_email", "legal_full_name", "nationality", "country_of_residence", "id_type", "id_number", "status", "user_id"],
+                regex,
+                q_raw,
+                limit_per_group,
+                include_object_id=True,
+                sort_field="submitted_at",
+            )
+            if total == 0:
+                return None
+            hits = [
+                _make_hit(
+                    doc=d,
+                    cat_key="kyc",
+                    collection=Collections.KYC_SUBMISSIONS,
+                    title=str(d.get("legal_full_name") or d.get("user_email") or d.get("_id")),
+                    subtitle=f"{d.get('user_email') or d.get('user_id')} - {d.get('id_type', 'id')} ({d.get('country_of_residence', '')})",
+                    badge=str(d.get("status") or "pending").upper(),
+                    href="/admin/kyc",
+                )
+                for d in docs
+            ]
+            return AdminSearchGroup(key="kyc", label="KYC Submissions", count=total, href="/admin/kyc", items=hits)
+
+        async def _search_withdrawals() -> AdminSearchGroup | None:
+            if not _wants("withdrawals"):
+                return None
+            total, docs = await self._search_collection(
+                Collections.WITHDRAWAL_REQUESTS,
+                ["user_id", "chain", "asset", "destination", "status", "tx_hash", "client_withdrawal_id"],
+                regex,
+                q_raw,
+                limit_per_group,
+                include_object_id=True,
+                sort_field="created_at",
+            )
+            if total == 0:
+                return None
+            hits = [
+                _make_hit(
+                    doc=d,
+                    cat_key="withdrawals",
+                    collection=Collections.WITHDRAWAL_REQUESTS,
+                    title=f"{d.get('amount', '')} {d.get('asset', '')} ({d.get('chain', '')})",
+                    subtitle=f"To: {d.get('destination', '')} - User: {d.get('user_id', '')}",
+                    badge=str(d.get("status") or "pending").upper(),
+                    href="/admin/withdrawals",
+                )
+                for d in docs
+            ]
+            return AdminSearchGroup(key="withdrawals", label="Withdrawals", count=total, href="/admin/withdrawals", items=hits)
+
+        async def _search_wallets() -> AdminSearchGroup | None:
+            if not _wants("wallets"):
+                return None
+            res = await self._search_multi_collections(
+                [
+                    (Collections.WALLET_ADDRESSES, ["address", "chain", "user_id"], "created_at"),
+                    (Collections.WALLET_ACCOUNTS, ["chain", "asset", "user_id"], "updated_at"),
+                    (Collections.WALLET_TRANSACTIONS, ["chain", "asset", "tx_hash", "kind", "status", "user_id", "dedupe_key"], "created_at"),
+                ],
+                regex,
+                q_raw,
+                limit_per_group,
+            )
+            if not res:
+                return None
+            total = sum(r[2] for r in res)
+            hits: list[AdminSearchHit] = []
+            for col, _, _, docs in res:
+                for d in docs:
+                    if col == Collections.WALLET_ADDRESSES:
+                        title = f"{d.get('chain', '').upper()}: {d.get('address', '')}"
+                        sub = f"User {d.get('user_id', '')}"
+                        badge = "ADDRESS"
+                    elif col == Collections.WALLET_ACCOUNTS:
+                        title = f"{d.get('asset', '')} on {d.get('chain', '')} (avail: {d.get('available', 0)})"
+                        sub = f"User {d.get('user_id', '')}"
+                        badge = "BALANCE"
+                    else:
+                        title = f"{d.get('kind', 'tx').upper()} {d.get('amount', '')} {d.get('asset', '')} ({d.get('chain', '')})"
+                        sub = f"tx: {d.get('tx_hash') or d.get('dedupe_key') or '-'} - User: {d.get('user_id', '')}"
+                        badge = str(d.get("status") or "confirmed").upper()
+                    hits.append(
+                        _make_hit(
+                            doc=d,
+                            cat_key="wallets",
+                            collection=col,
+                            title=title,
+                            subtitle=sub,
+                            badge=badge,
+                            href=f"/admin/dataset?collection={quote_plus(col)}&q={url_q}",
+                        )
+                    )
+            return AdminSearchGroup(
+                key="wallets",
+                label="Custodial Wallets & Ledger",
+                count=total,
+                href=f"/admin/dataset?collection={Collections.WALLET_TRANSACTIONS}&q={url_q}",
+                items=hits[:limit_per_group],
+            )
+
+        async def _search_orders() -> AdminSearchGroup | None:
+            if not _wants("orders"):
+                return None
+            res = await self._search_multi_collections(
+                [
+                    (Collections.ORDERS, ["symbol", "side", "type", "status", "mode", "user_id", "client_order_id"], "created_at"),
+                    (Collections.FILLS, ["symbol", "side", "mode", "user_id", "order_id"], "created_at"),
+                    (Collections.POSITIONS, ["symbol", "mode", "user_id"], "updated_at"),
+                    (Collections.PAPER_ACCOUNTS, ["user_id"], "updated_at"),
+                ],
+                regex,
+                q_raw,
+                limit_per_group,
+            )
+            if not res:
+                return None
+            total = sum(r[2] for r in res)
+            hits: list[AdminSearchHit] = []
+            for col, _, _, docs in res:
+                for d in docs:
+                    if col == Collections.ORDERS:
+                        title = f"{str(d.get('side', '')).upper()} {d.get('quantity', '')} {d.get('symbol', '')}"
+                        sub = f"mode: {d.get('mode', 'paper')} - type: {d.get('type', 'market')} - user: {d.get('user_id', '')}"
+                        badge = str(d.get("status") or "open").upper()
+                    elif col == Collections.FILLS:
+                        title = f"FILL {d.get('symbol', '')} @ {d.get('price', '')} (qty {d.get('quantity', '')})"
+                        sub = f"order: {d.get('order_id', '')} - user: {d.get('user_id', '')}"
+                        badge = str(d.get("mode") or "paper").upper()
+                    elif col == Collections.POSITIONS:
+                        title = f"POS {d.get('symbol', '')} qty={d.get('quantity', 0)}"
+                        sub = f"avg_entry={d.get('avg_entry_price', 0)} - user: {d.get('user_id', '')}"
+                        badge = str(d.get("mode") or "paper").upper()
+                    else:
+                        title = f"Demo Account (${d.get('cash_balance', 0):,.2f})" if isinstance(d.get("cash_balance"), (int, float)) else "Demo Account"
+                        sub = f"user: {d.get('user_id', '')}"
+                        badge = "DEMO"
+                    hits.append(
+                        _make_hit(
+                            doc=d,
+                            cat_key="orders",
+                            collection=col,
+                            title=title,
+                            subtitle=sub,
+                            badge=badge,
+                            href=f"/admin/dataset?collection={quote_plus(col)}&q={url_q}",
+                        )
+                    )
+            return AdminSearchGroup(
+                key="orders",
+                label="Trading Orders & Positions",
+                count=total,
+                href=f"/admin/dataset?collection={Collections.ORDERS}&q={url_q}",
+                items=hits[:limit_per_group],
+            )
+
+        async def _search_audit() -> AdminSearchGroup | None:
+            if not _wants("audit"):
+                return None
+            total, docs = await self._search_collection(
+                Collections.AUDIT_LOGS,
+                ["action", "resource", "resource_id", "actor_email", "actor_id", "outcome", "ip", "hash"],
+                regex,
+                q_raw,
+                limit_per_group,
+                sort_field="seq",
+            )
+            if total == 0:
+                return None
+            hits = [
+                _make_hit(
+                    doc=d,
+                    cat_key="audit",
+                    collection=Collections.AUDIT_LOGS,
+                    title=f"#{d.get('seq', '?')} {d.get('action', '')}",
+                    subtitle=f"{d.get('actor_email') or d.get('actor_id') or 'system'} -> {d.get('resource', '')}:{d.get('resource_id') or ''}",
+                    badge=str(d.get("outcome") or "success").upper(),
+                    href="/admin/audit",
+                )
+                for d in docs
+            ]
+            return AdminSearchGroup(key="audit", label="Audit Logs", count=total, href="/admin/audit", items=hits)
+
+        async def _search_feeds() -> AdminSearchGroup | None:
+            if not _wants("feeds"):
+                return None
+            res = await self._search_multi_collections(
+                [
+                    (Collections.NEWS_ARTICLES, ["title", "summary", "source_name", "author", "symbols", "origin"], "published_at"),
+                    (Collections.SOCIAL_POSTS, ["title", "text", "platform", "author", "community", "symbols"], "posted_at"),
+                ],
+                regex,
+                q_raw,
+                limit_per_group,
+            )
+            if not res:
+                return None
+            total = sum(r[2] for r in res)
+            hits: list[AdminSearchHit] = []
+            for col, _, _, docs in res:
+                for d in docs:
+                    title = str(d.get("title") or d.get("text") or "(feed item)")[:140]
+                    platform = str(d.get("origin") or d.get("platform") or col).upper()
+                    sub = f"{d.get('source_name') or d.get('community') or ''} - {', '.join(d.get('symbols') or [])}"
+                    hits.append(
+                        _make_hit(
+                            doc=d,
+                            cat_key="feeds",
+                            collection=col,
+                            title=title,
+                            subtitle=sub.strip(" -"),
+                            badge=platform,
+                            href="/admin/feeds",
+                        )
+                    )
+            return AdminSearchGroup(key="feeds", label="News & Social Feeds", count=total, href="/admin/feeds", items=hits[:limit_per_group])
+
+        async def _search_fraud() -> AdminSearchGroup | None:
+            if not _wants("fraud"):
+                return None
+            res = await self._search_multi_collections(
+                [
+                    (Collections.FRAUD_ALERTS, ["token_address", "title", "reason", "severity", "chain", "symbol"], "created_at"),
+                    (Collections.CONTRACT_SCANS, ["address", "chain", "risk_level", "user_id"], "created_at"),
+                    (Collections.WALLET_BLACKLIST, ["address", "reason", "source", "chain"], "_id"),
+                    (Collections.WHALE_TRANSFERS, ["tx_hash", "symbol", "from_address", "to_address", "risk_level"], "block_time"),
+                    (Collections.PROJECT_SCORES, ["chain", "address", "symbol", "name"], "_id"),
+                ],
+                regex,
+                q_raw,
+                limit_per_group,
+            )
+            if not res:
+                return None
+            total = sum(r[2] for r in res)
+            hits: list[AdminSearchHit] = []
+            for col, _, _, docs in res:
+                for d in docs:
+                    title = str(d.get("title") or d.get("address") or d.get("token_address") or d.get("tx_hash") or col)
+                    sub = str(d.get("reason") or d.get("symbol") or d.get("chain") or col)
+                    badge = str(d.get("severity") or d.get("risk_level") or col).upper()
+                    hits.append(
+                        _make_hit(
+                            doc=d,
+                            cat_key="fraud",
+                            collection=col,
+                            title=title,
+                            subtitle=sub,
+                            badge=badge,
+                            href=f"/admin/dataset?collection={quote_plus(col)}&q={url_q}",
+                        )
+                    )
+            return AdminSearchGroup(
+                key="fraud",
+                label="On-Chain, Whales & Fraud",
+                count=total,
+                href=f"/admin/dataset?collection={Collections.FRAUD_ALERTS}&q={url_q}",
+                items=hits[:limit_per_group],
+            )
+
+        async def _search_intelligence() -> AdminSearchGroup | None:
+            if not _wants("intelligence"):
+                return None
+            res = await self._search_multi_collections(
+                [
+                    (Collections.PREDICTIONS, ["symbol", "horizon", "direction", "model"], "created_at"),
+                    (Collections.TRADE_SIGNALS, ["symbol", "signal", "reason"], "created_at"),
+                    (Collections.REPORTS, ["title", "user_id", "status", "format"], "created_at"),
+                    (Collections.CHAT_SESSIONS, ["title", "user_id"], "updated_at"),
+                    (Collections.GEO_EVENTS, ["region", "category", "summary", "title"], "occurred_at"),
+                ],
+                regex,
+                q_raw,
+                limit_per_group,
+            )
+            if not res:
+                return None
+            total = sum(r[2] for r in res)
+            hits: list[AdminSearchHit] = []
+            for col, _, _, docs in res:
+                for d in docs:
+                    title = str(d.get("title") or f"{d.get('symbol', '')} {d.get('signal') or d.get('direction') or d.get('horizon') or col}".strip())
+                    sub = str(d.get("summary") or d.get("reason") or d.get("region") or d.get("user_id") or col)
+                    hits.append(
+                        _make_hit(
+                            doc=d,
+                            cat_key="intelligence",
+                            collection=col,
+                            title=title,
+                            subtitle=sub,
+                            badge=col.upper(),
+                            href=f"/admin/dataset?collection={quote_plus(col)}&q={url_q}",
+                        )
+                    )
+            return AdminSearchGroup(
+                key="intelligence",
+                label="AI Forecasts, Signals & Research",
+                count=total,
+                href=f"/admin/dataset?collection={Collections.PREDICTIONS}&q={url_q}",
+                items=hits[:limit_per_group],
+            )
+
+        async def _search_jobs_sources() -> AdminSearchGroup | None:
+            if not _wants("jobs_sources"):
+                return None
+            res = await self._search_multi_collections(
+                [
+                    (Collections.SCHEDULER_JOBS, ["name", "module", "description", "last_error"], "last_run_at"),
+                    (Collections.INGESTION_SOURCES, ["name", "kind", "status", "last_error"], "_id"),
+                    (Collections.INGESTION_LOGS, ["source", "level", "message", "error"], "_id"),
+                ],
+                regex,
+                q_raw,
+                limit_per_group,
+            )
+            if not res:
+                return None
+            total = sum(r[2] for r in res)
+            hits: list[AdminSearchHit] = []
+            for col, _, _, docs in res:
+                for d in docs:
+                    title = str(d.get("name") or d.get("source") or d.get("message") or col)
+                    sub = str(d.get("description") or d.get("last_error") or d.get("message") or col)
+                    badge = "PAUSED" if d.get("paused") else str(d.get("status") or d.get("level") or "ACTIVE").upper()
+                    hits.append(
+                        _make_hit(
+                            doc=d,
+                            cat_key="jobs_sources",
+                            collection=col,
+                            title=title,
+                            subtitle=sub,
+                            badge=badge,
+                            href="/admin/sources",
+                        )
+                    )
+            return AdminSearchGroup(key="jobs_sources", label="Jobs & Data Sources", count=total, href="/admin/sources", items=hits[:limit_per_group])
+
+        async def _search_models() -> AdminSearchGroup | None:
+            if not _wants("models"):
+                return None
+            res = await self._search_multi_collections(
+                [
+                    (Collections.MODEL_CONTROLS, ["name", "module", "description", "pause_reason", "last_run_status"], "_id"),
+                    (Collections.ML_MODELS, ["name", "symbol", "version", "status"], "_id"),
+                ],
+                regex,
+                q_raw,
+                limit_per_group,
+            )
+            if not res:
+                return None
+            total = sum(r[2] for r in res)
+            hits: list[AdminSearchHit] = []
+            for col, _, _, docs in res:
+                for d in docs:
+                    title = str(d.get("name") or col)
+                    sub = str(d.get("description") or f"{d.get('symbol', '')} v{d.get('version', '')}".strip() or d.get("module") or "")
+                    badge = "PAUSED" if d.get("paused") else str(d.get("last_run_status") or d.get("status") or "ACTIVE").upper()
+                    hits.append(
+                        _make_hit(
+                            doc=d,
+                            cat_key="models",
+                            collection=col,
+                            title=title,
+                            subtitle=sub,
+                            badge=badge,
+                            href="/admin/models",
+                        )
+                    )
+            return AdminSearchGroup(key="models", label="AI Models & Policies", count=total, href="/admin/models", items=hits[:limit_per_group])
+
+        async def _search_tests() -> AdminSearchGroup | None:
+            if not _wants("tests"):
+                return None
+            hits: list[AdminSearchHit] = []
+            total = 0
+            try:
+                from app.modules.admin.test_runner import TestRunnerService
+
+                runner = TestRunnerService(self.db, self.settings)
+                cat_data = await asyncio.wait_for(runner.catalog(refresh=False), timeout=3.0)
+                cases = cat_data.get("tests") or []
+                matched_cases = [
+                    c
+                    for c in cases
+                    if q_lower in str(c.get("nodeid", "")).lower()
+                    or q_lower in str(c.get("name", "")).lower()
+                    or q_lower in str(c.get("module", "")).lower()
+                    or q_lower in str(c.get("tool", "")).lower()
+                    or q_lower in str(c.get("feature", "")).lower()
+                ]
+                total += len(matched_cases)
+                for c in matched_cases[:limit_per_group]:
+                    hits.append(
+                        _make_hit(
+                            doc=c,
+                            cat_key="tests",
+                            collection=None,
+                            title=str(c.get("name") or c.get("nodeid") or "test"),
+                            subtitle=f"{c.get('module', '')} ({c.get('feature', '')})",
+                            badge=str(c.get("tool") or "pytest").upper(),
+                            href="/admin/tests",
+                        )
+                    )
+            except Exception:
+                pass
+            run_total, run_docs = await self._search_collection(
+                Collections.TEST_RUNS,
+                ["run_id", "scope", "target", "triggered_by", "status"],
+                regex,
+                q_raw,
+                max(2, limit_per_group // 2),
+                sort_field="triggered_at",
+            )
+            total += run_total
+            for d in run_docs:
+                if len(hits) >= limit_per_group:
+                    break
+                hits.append(
+                    _make_hit(
+                        doc=d,
+                        cat_key="tests",
+                        collection=Collections.TEST_RUNS,
+                        title=f"Test Run {str(d.get('run_id', ''))[:8]} ({d.get('scope', 'full')})",
+                        subtitle=f"by {d.get('triggered_by', '')} - target: {d.get('target') or 'all'}",
+                        badge=str(d.get("status") or "").upper(),
+                        href="/admin/tests",
+                    )
+                )
+            if total == 0:
+                return None
+            return AdminSearchGroup(key="tests", label="Automated Tests & Runs", count=total, href="/admin/tests", items=hits)
+
+        async def _search_logs() -> AdminSearchGroup | None:
+            if not _wants("logs"):
+                return None
+            matched_logs = []
+            for rec in log_buffer.recent(limit=250):
+                blob = f"{rec.get('level', '')} {rec.get('logger', '')} {rec.get('event', '')} {rec.get('request_id', '')} {rec.get('source', '')} {rec.get('job', '')}"
+                if q_lower in blob.lower():
+                    matched_logs.append(rec)
+            if not matched_logs:
+                return None
+            hits = [
+                _make_hit(
+                    doc=r,
+                    cat_key="logs",
+                    collection=None,
+                    title=str(r.get("event") or r.get("logger") or "log"),
+                    subtitle=f"{r.get('logger', '')} - req: {r.get('request_id') or '-'}",
+                    badge=str(r.get("level") or "INFO").upper(),
+                    href="/admin/audit",
+                )
+                for r in matched_logs[:limit_per_group]
+            ]
+            return AdminSearchGroup(key="logs", label="Recent Server Logs", count=len(matched_logs), href="/admin/audit", items=hits)
+
+        async def _search_other_collections() -> AdminSearchGroup | None:
+            if not _wants("other_collections"):
+                return None
+            try:
+                cursor = await self.db.list_collections()
+                infos = await cursor.to_list(length=None)
+            except Exception:
+                return None
+            remaining = [
+                info.get("name", "")
+                for info in infos
+                if info.get("name")
+                and not str(info.get("name")).startswith("system.")
+                and info.get("type") != "timeseries"
+                and info.get("name") not in explicit_collections
+            ]
+            if not remaining:
+                return None
+
+            async def _sweep_one(col_name: str) -> tuple[str, int, list[dict[str, Any]]]:
+                try:
+                    col = self.db[col_name]
+                    sample = await col.find_one({})
+                    if not isinstance(sample, dict):
+                        return col_name, 0, []
+                    str_fields = [k for k, v in sample.items() if isinstance(v, str) and k not in self._REDACT_KEYS][:8]
+                    if not str_fields:
+                        return col_name, 0, []
+                    total, docs = await self._search_collection(col_name, str_fields, regex, q_raw, 3)
+                    return col_name, total, docs
+                except Exception:
+                    return col_name, 0, []
+
+            swept = await asyncio.gather(*[_sweep_one(c) for c in sorted(remaining)], return_exceptions=True)
+            total = 0
+            hits: list[AdminSearchHit] = []
+            for item in swept:
+                if not isinstance(item, tuple):
+                    continue
+                col_name, col_total, docs = item
+                if col_total <= 0:
+                    continue
+                total += col_total
+                for d in docs:
+                    title = str(d.get("title") or d.get("name") or d.get("symbol") or d.get("address") or d.get("_id") or col_name)
+                    hits.append(
+                        _make_hit(
+                            doc=d,
+                            cat_key="other_collections",
+                            collection=col_name,
+                            title=title,
+                            subtitle=f"Collection: {col_name}",
+                            badge=col_name.upper(),
+                            href=f"/admin/dataset?collection={quote_plus(col_name)}&q={url_q}",
+                        )
+                    )
+            if total == 0:
+                return None
+            return AdminSearchGroup(
+                key="other_collections",
+                label="Other Database Collections",
+                count=total,
+                href="/admin/dataset",
+                items=hits[:limit_per_group],
+            )
+
+        raw_groups = await asyncio.gather(
+            _search_users(),
+            _search_kyc(),
+            _search_withdrawals(),
+            _search_wallets(),
+            _search_orders(),
+            _search_audit(),
+            _search_feeds(),
+            _search_fraud(),
+            _search_intelligence(),
+            _search_jobs_sources(),
+            _search_models(),
+            _search_tests(),
+            _search_logs(),
+            _search_other_collections(),
+            return_exceptions=True,
+        )
+        groups = [g for g in raw_groups if isinstance(g, AdminSearchGroup) and g.count > 0]
+        total_matches = sum(g.count for g in groups)
+        took_ms = round((time.perf_counter() - t0) * 1000, 1)
+        return AdminGlobalSearchOut(query=q_raw, total_matches=total_matches, took_ms=took_ms, groups=groups)
 
 
 __all__ = ["DATA_VOLUME_COLLECTIONS", "STALE_HEARTBEAT", "AdminService"]
