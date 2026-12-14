@@ -217,3 +217,26 @@ async def test_admin_delete_user_and_self_guard(client, admin_account, user_acco
     # Re-fetch returns 404
     missing = await client.get(f"{API}/admin/users/{target_id}", headers=headers)
     assert missing.status_code == 404
+
+
+async def test_admin_test_source_viewer_and_traversal_guard(client, admin_account) -> None:  # type: ignore[no-untyped-def]
+    headers = admin_account["headers"]
+    ok = await client.get(
+        f"{API}/admin/tests/source",
+        params={"nodeid": ".tests/test_admin.py::test_admin_endpoints_require_admin_role"},
+        headers=headers,
+    )
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert body["tool"] == "pytest"
+    assert body["file_path"] == ".tests/test_admin.py"
+    assert "def test_admin_endpoints_require_admin_role" in body["code"]
+    assert body["start_line"] >= 1
+
+    # Path traversal blocked
+    bad = await client.get(
+        f"{API}/admin/tests/source",
+        params={"nodeid": "../app/core/config.py::Settings"},
+        headers=headers,
+    )
+    assert bad.status_code == 422

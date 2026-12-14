@@ -7,6 +7,7 @@ logs and browser screenshot capture.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import base64
 import os
@@ -629,3 +630,97 @@ class TestRunnerService:
             finally:
                 if os.path.exists(xml_path):
                     os.remove(xml_path)
+
+    def get_test_source(self, nodeid: str) -> dict[str, Any]:
+        """Return the source code snippet (or file) for a cataloged or executed test case."""
+        raw = nodeid.strip()
+        if not raw:
+            raise ValidationFailedError("Test nodeid is required")
+
+        tool = _tool_for_nodeid(raw)
+        inner = raw.removeprefix(f"{tool}::") if raw.startswith(f"{tool}::") else raw
+        if "::" not in inner:
+            raise ValidationFailedError("Invalid test nodeid format")
+
+        file_part, test_name = inner.split("::", 1)
+        base_name = re.sub(r"\[.*\]$", "", test_name).strip()
+
+        if tool == "pytest":
+            root_dir = Path(os.getcwd()).resolve()
+            allowed_roots = [(root_dir / ".tests").resolve()]
+            rel_candidate = file_part.replace(".", "/") + ".py" if "/" not in file_part and "\\" not in file_part and not file_part.endswith(".py") else file_part
+            # Handle dotted junit classname like ".tests.test_admin"
+            if file_part.startswith(".") and not file_part.startswith(".tests/"):
+                rel_candidate = "." + file_part[1:].replace(".", "/") + ".py"
+            target = (root_dir / rel_candidate).resolve()
+        else:
+            web_dir = _web_repo_dir()
+            if web_dir is None:
+                raise NotFoundError("Web test repository is not mounted")
+            root_dir = web_dir.resolve()
+            allowed_roots = [
+                (root_dir / ".tests").resolve(),
+                (root_dir / "e2e" / "playwright").resolve(),
+                (root_dir / "e2e" / "selenium").resolve(),
+                (root_dir / "cypress" / "e2e").resolve(),
+            ]
+            target = (root_dir / file_part).resolve()
+
+        if not any(target.is_relative_to(r) for r in allowed_roots):
+            raise ValidationFailedError("Access outside allowed test directories is forbidden")
+        if not target.is_file():
+            raise NotFoundError(f"Test file not found: {file_part}")
+
+        source_text = target.read_text(encoding="utf-8", errors="ignore")
+        lines = source_text.splitlines()
+        rel_path = target.relative_to(root_dir).as_posix()
+        language = "python" if target.suffix == ".py" else "typescript"
+
+        start_line = 1
+        end_line = len(lines)
+        snippet = source_text
+
+        if target.suffix == ".py":
+            try:
+                tree = ast.parse(source_text)
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == base_name:
+                        decs = [d.lineno for d in node.decorator_list] if node.decorator_list else []
+                        start_line = min(decs) if decs else node.lineno
+                        end_line = node.end_lineno or node.lineno
+                        snippet = "\n".join(lines[start_line - 1 : end_line])
+                        break
+            except SyntaxError:
+                pass
+        else:
+            # TypeScript/JS (Vitest / Cypress): locate `it(` or `test(` matching test_name
+            target_title = test_name.split("::")[-1].strip()
+            for idx, line in enumerate(lines):
+                if re.search(r"\b(?:it|test)\s*\(", line) and target_title in line:
+                    start_line = idx + 1
+                    depth = 0
+                    started = False
+                    found_end = len(lines)
+                    for j in range(idx, min(len(lines), idx + 250)):
+                        for ch in lines[j]:
+                            if ch == "{":
+                                depth += 1
+                                started = True
+                            elif ch == "}":
+                                depth -= 1
+                        if started and depth <= 0:
+                            found_end = j + 1
+                            break
+                    end_line = found_end
+                    snippet = "\n".join(lines[start_line - 1 : end_line])
+                    break
+
+        return {
+            "nodeid": raw,
+            "tool": tool,
+            "file_path": rel_path,
+            "language": language,
+            "start_line": start_line,
+            "end_line": end_line,
+            "code": snippet,
+        }

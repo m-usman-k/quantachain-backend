@@ -398,6 +398,15 @@ async def tests_catalog(db: DB, settings: SettingsDep, _: AdminUser, refresh: bo
     return await TestRunnerService(db, settings).catalog(refresh=refresh)
 
 
+@router.get("/tests/source", summary="Read source code for a test case")
+async def test_source(
+    nodeid: Annotated[str, Query(min_length=1)], db: DB, settings: SettingsDep, _: AdminUser
+) -> dict[str, Any]:
+    from app.modules.admin.test_runner import TestRunnerService
+
+    return TestRunnerService(db, settings).get_test_source(nodeid)
+
+
 @router.post("/tests/run", status_code=status.HTTP_202_ACCEPTED, summary="Trigger an isolated test suite run")
 async def run_tests(payload: TestRunRequest, db: DB, settings: SettingsDep, admin: AdminUser) -> dict[str, Any]:
     from app.modules.admin.test_runner import TestRunnerService
