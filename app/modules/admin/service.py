@@ -6,13 +6,16 @@ import asyncio
 import csv
 import io
 import json
+import os
 import re
 import time
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 from urllib.parse import quote_plus
 
+from pydantic import SecretStr
 from pymongo import DESCENDING
 from pymongo.asynchronous.database import AsyncDatabase
 
@@ -27,6 +30,7 @@ from app.db.mongo import mongo
 from app.modules.admin.controls import ModelControl, ModelControlService
 from app.modules.admin.monitoring import SystemMonitor, collect_system_metrics
 from app.modules.admin.schemas import (
+    AdminEnvOut,
     AdminGlobalSearchOut,
     AdminOverview,
     AdminSearchGroup,
@@ -35,6 +39,7 @@ from app.modules.admin.schemas import (
     DatabaseHealth,
     DatasetCollectionInfo,
     DatasetPageOut,
+    EnvVarOut,
     HealthDashboard,
     JobOut,
     KycSubmissionAdminOut,
@@ -1608,6 +1613,36 @@ class AdminService:
                 items=hits[:limit_per_group],
             )
 
+        async def _search_env() -> AdminSearchGroup | None:
+            if not _wants("env"):
+                return None
+            env_res = await self.list_env_vars(reveal_secrets=False, q=q_raw)
+            if not env_res.items:
+                return None
+            hits = [
+                AdminSearchHit(
+                    id=item.key,
+                    category="env",
+                    collection=None,
+                    title=item.key,
+                    subtitle=f"{item.category} - {item.value}",
+                    badge="SECRET" if item.is_secret else item.source.upper(),
+                    matched_field="key",
+                    snippet=item.value[:160],
+                    href="/admin/env",
+                    timestamp=None,
+                    raw=item.model_dump(),
+                )
+                for item in env_res.items[:limit_per_group]
+            ]
+            return AdminSearchGroup(
+                key="env",
+                label="Environment (.env)",
+                count=len(env_res.items),
+                href="/admin/env",
+                items=hits,
+            )
+
         raw_groups = await asyncio.gather(
             _search_users(),
             _search_kyc(),
@@ -1622,6 +1657,7 @@ class AdminService:
             _search_models(),
             _search_tests(),
             _search_logs(),
+            _search_env(),
             _search_other_collections(),
             return_exceptions=True,
         )
@@ -1629,6 +1665,135 @@ class AdminService:
         total_matches = sum(g.count for g in groups)
         took_ms = round((time.perf_counter() - t0) * 1000, 1)
         return AdminGlobalSearchOut(query=q_raw, total_matches=total_matches, took_ms=took_ms, groups=groups)
+
+    # ----------------------------------------------------------- Environment
+    @staticmethod
+    def _env_category(field_name: str) -> str:
+        n = field_name.lower()
+        if n.startswith("mongodb_"):
+            return "Database"
+        if n.startswith(("google_", "github_")):
+            return "OAuth"
+        if n.startswith(("secret_key", "jwt_", "access_token_", "refresh_token_", "mfa_", "encryption_key", "password_", "rate_limit_", "first_admin_email")):
+            return "Security & Auth"
+        if n.startswith(("alchemy_", "infura_", "moralis_", "etherscan_", "evm_", "onchain_", "whale_")):
+            return "On-Chain & Whales"
+        if n.startswith(("openai_", "llm_", "sentiment_", "prediction_", "lstm_", "signal_")):
+            return "AI & Sentiment"
+        if n.startswith(("dexscreener_", "fraud_", "rug_pull_", "pump_")):
+            return "Fraud & Risk"
+        if n.startswith(("fcm_", "smtp_", "admin_alert_", "error_alert_")):
+            return "Notifications & SMTP"
+        if n.startswith(("live_trading_", "paper_", "default_exchange")):
+            return "Trading"
+        if n.startswith(("wallet_", "bitcoin_", "solana_", "tron_")):
+            return "Custodial Wallets"
+        if n.startswith(("workers_", "run_workers_in_api", "backfill_", "tracked_symbols", "quote_asset", "binance_", "coingecko_", "fear_greed_", "news", "rss_", "reddit_", "x_", "social_")):
+            return "Workers & Market Data"
+        return "App & URLs"
+
+    @staticmethod
+    def _dotenv_keys() -> set[str]:
+        keys: set[str] = set()
+        env_path = Path(".env")
+        if env_path.is_file():
+            try:
+                for raw_line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    line = raw_line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k = line.split("=", 1)[0].strip().upper()
+                    if k:
+                        keys.add(k)
+            except Exception:
+                pass
+        return keys
+
+    async def list_env_vars(
+        self,
+        *,
+        reveal_secrets: bool = False,
+        q: str | None = None,
+        category: str | None = None,
+    ) -> AdminEnvOut:
+        dotenv_keys = self._dotenv_keys()
+        os_keys = {k.upper() for k in os.environ}
+        secret_markers = ("SECRET", "PASSWORD", "PRIVATE", "MNEMONIC", "SEED", "TOKEN", "API_KEY", "SERVICE_ACCOUNT")
+
+        all_items: list[EnvVarOut] = []
+        categories_seen: list[str] = []
+
+        for field_name in Settings.model_fields:
+            env_key = field_name.upper()
+            cat = self._env_category(field_name)
+            if cat not in categories_seen:
+                categories_seen.append(cat)
+
+            raw_val = getattr(self.settings, field_name, None)
+            is_secret = isinstance(raw_val, SecretStr) or any(m in env_key for m in secret_markers) or env_key == "ENCRYPTION_KEY"
+
+            if isinstance(raw_val, SecretStr):
+                raw_str = raw_val.get_secret_value()
+            elif isinstance(raw_val, list):
+                raw_str = ", ".join(str(x) for x in raw_val)
+            elif raw_val is None:
+                raw_str = ""
+            else:
+                raw_str = str(raw_val)
+
+            is_set = raw_val is not None and raw_str != ""
+            source: Literal["env", "default"] = "env" if (env_key in os_keys or env_key in dotenv_keys) else "default"
+
+            if not is_set:
+                display_val = "(empty list)" if isinstance(raw_val, list) else "(not set)"
+            elif is_secret and not reveal_secrets:
+                display_val = f"•••••••• ({len(raw_str)} chars)"
+            elif env_key == "MONGODB_URI" and not reveal_secrets:
+                display_val = re.sub(r"://([^:/@]+):([^@]+)@", r"://\1:••••••@", raw_str)
+            else:
+                display_val = raw_str
+
+            all_items.append(
+                EnvVarOut(
+                    key=env_key,
+                    category=cat,
+                    value=display_val,
+                    is_secret=is_secret,
+                    is_set=is_set,
+                    source=source,
+                )
+            )
+
+        if reveal_secrets and self.actor:
+            await self._record("admin.env_secrets_revealed", resource="env", resource_id="settings")
+
+        overridden_count = sum(1 for i in all_items if i.source == "env")
+        secrets_total = sum(1 for i in all_items if i.is_secret)
+        secrets_configured = sum(1 for i in all_items if i.is_secret and i.is_set)
+
+        filtered = all_items
+        if category and category.strip().lower() != "all":
+            cat_lower = category.strip().lower()
+            filtered = [i for i in filtered if i.category.lower() == cat_lower]
+        if q and q.strip():
+            q_lower = q.strip().lower()
+            filtered = [
+                i
+                for i in filtered
+                if q_lower in i.key.lower()
+                or q_lower in i.category.lower()
+                or (not i.is_secret and q_lower in i.value.lower())
+            ]
+
+        return AdminEnvOut(
+            environment=str(self.settings.environment),
+            total=len(all_items),
+            overridden_count=overridden_count,
+            secrets_configured=secrets_configured,
+            secrets_total=secrets_total,
+            categories=categories_seen,
+            items=filtered,
+        )
 
 
 __all__ = ["DATA_VOLUME_COLLECTIONS", "STALE_HEARTBEAT", "AdminService"]

@@ -76,3 +76,36 @@ async def test_global_search_category_filter_and_regex_safety(
     )
     assert res_regex.status_code == 200
     assert res_regex.json()["total_matches"] == 0
+
+
+async def test_admin_env_vars_masks_secrets_and_audits_reveal(
+    client, admin_account, user_account, db  # type: ignore[no-untyped-def]
+) -> None:
+    res_user = await client.get(f"{API}/admin/env", headers=user_account["headers"])
+    assert res_user.status_code == 403
+
+    res = await client.get(f"{API}/admin/env", headers=admin_account["headers"])
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total"] > 50
+    secret_item = next(i for i in body["items"] if i["key"] == "SECRET_KEY")
+    assert secret_item["is_secret"] is True
+    assert "••••" in secret_item["value"]
+
+    # Filter by q
+    res_q = await client.get(f"{API}/admin/env", params={"q": "MONGODB_DB"}, headers=admin_account["headers"])
+    assert res_q.status_code == 200
+    assert any(i["key"] == "MONGODB_DB" for i in res_q.json()["items"])
+
+    # Reveal secrets logs an audit entry
+    res_rev = await client.get(
+        f"{API}/admin/env",
+        params={"reveal_secrets": "true", "q": "SECRET_KEY"},
+        headers=admin_account["headers"],
+    )
+    assert res_rev.status_code == 200
+    rev_item = next(i for i in res_rev.json()["items"] if i["key"] == "SECRET_KEY")
+    assert "••••" not in rev_item["value"]
+    audit_entry = await db[Collections.AUDIT_LOGS].find_one({"action": "admin.env_secrets_revealed"})
+    assert audit_entry is not None
+

@@ -13,6 +13,7 @@ from app.core.pagination import Page, Pagination
 from app.integrations.fcm import FCMClient
 from app.modules.admin.monitoring import SystemMonitor
 from app.modules.admin.schemas import (
+    AdminEnvOut,
     AdminGlobalSearchOut,
     AdminOverview,
     AlertConfigOut,
@@ -444,3 +445,18 @@ async def global_search(
     limit_per_group: Annotated[int, Query(ge=1, le=50)] = 10,
 ) -> AdminGlobalSearchOut:
     return await service.global_search(q=q, category=category, limit_per_group=limit_per_group)
+
+
+# ----------------------------------------------------------- Environment
+@router.get(
+    "/env",
+    response_model=AdminEnvOut,
+    summary="Inspect active .env configuration variables (secrets masked by default)",
+)
+async def list_env(
+    service: Service,
+    reveal_secrets: bool = False,
+    q: Annotated[str | None, Query()] = None,
+    category: Annotated[str | None, Query()] = None,
+) -> AdminEnvOut:
+    return await service.list_env_vars(reveal_secrets=reveal_secrets, q=q, category=category)

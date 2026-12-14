@@ -313,4 +313,23 @@ class AdminGlobalSearchOut(BaseModel):
     groups: list[AdminSearchGroup] = Field(default_factory=list)
 
 
+class EnvVarOut(BaseModel):
+    key: str
+    category: str
+    value: str
+    is_secret: bool
+    is_set: bool
+    source: Literal["env", "default"]
+
+
+class AdminEnvOut(BaseModel):
+    environment: str
+    total: int
+    overridden_count: int
+    secrets_configured: int
+    secrets_total: int
+    categories: list[str]
+    items: list[EnvVarOut]
+
+
 __all__ = [name for name in globals() if name[0].isupper()]
