@@ -589,3 +589,17 @@ async def test_five_coin_networks_and_addresses_api(client, db, user_account) ->
         validate_destination(require_chain("bitcoin"), "0x9858EfFD232B4033E47d90003D41EC34EcaEda94")
     with pytest.raises(ValidationFailedError):
         validate_destination(require_chain("solana"), "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu")
+
+
+async def test_trade_proceeds_return_to_funded_tron_chain(db, user_account) -> None:  # type: ignore[no-untyped-def]
+    user_id = user_account["user"]["id"]
+    service = WalletService(db, get_settings())
+    await service.credit(user_id, "tron", "USDT", 3.0, dedupe_key="dep:tron:quote-test")
+
+    assert await service.spend_quote(user_id, 3.0, note="Buy BTC") is True
+    await service.receive_quote(user_id, 2.95, note="Sell BTC")
+
+    tron_acct = await service.balance(user_id, "tron", "USDT")
+    eth_acct = await service.balance(user_id, "ethereum", "USDT")
+    assert tron_acct is not None and tron_acct.available == pytest.approx(2.95)
+    assert eth_acct is None or eth_acct.available == 0.0

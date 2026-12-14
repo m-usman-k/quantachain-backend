@@ -361,7 +361,7 @@ class WalletService:
         amount = round_amount(amount)
         if amount <= 0:
             return
-        chain = self._preferred_quote_chain()
+        chain = await self._quote_chain_for_user(user_id)
         account = await self.accounts.credit(user_id, chain.key, self.quote_asset, amount)
         await self.ledger.insert_idempotent(
             WalletTransaction(
@@ -378,6 +378,31 @@ class WalletService:
                 note=note,
             )
         )
+
+    async def _quote_chain_for_user(self, user_id: str) -> ChainDef:
+        """Credit trade proceeds back to the network the user funded/traded from."""
+        quote_chains = self._quote_chains()
+        by_key = {c.key: c for c in quote_chains}
+
+        best_key: str | None = None
+        best_bal = 0.0
+        for chain in quote_chains:
+            acct = await self.accounts.get_account(user_id, chain.key, self.quote_asset)
+            if acct is not None and acct.available > best_bal:
+                best_bal = acct.available
+                best_key = chain.key
+        if best_key is not None:
+            return by_key[best_key]
+
+        rows, _ = await self.ledger.paginate(
+            {"user_id": user_id, "asset": self.quote_asset},
+            PageParams(limit=1, offset=0),
+            sort=[("created_at", -1)],
+        )
+        if rows and rows[0].chain in by_key:
+            return by_key[rows[0].chain]
+
+        return self._preferred_quote_chain()
 
     def _preferred_quote_chain(self) -> ChainDef:
         chain = get_chain(self.settings.wallet_quote_network)
