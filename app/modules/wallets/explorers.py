@@ -13,6 +13,8 @@ exactly once (idempotent via ``dedupe_key``). Nothing here can move funds.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -141,53 +143,74 @@ class TronExplorer(ProviderClient):
         head = await self.current_block()
         tokens = {t.contract.lower(): t for t in self.chain.tokens if t.contract}
         transfers: list[IncomingTransfer] = []
+        trc20_err: ExternalServiceError | None = None
+        native_err: ExternalServiceError | None = None
 
-        payload = await self.get_json(
-            f"/v1/accounts/{address}/transactions/trc20",
-            params={"only_to": "true", "limit": "200"},
-        )
-        for row in payload.get("data", []) if isinstance(payload, dict) else []:
-            info = row.get("token_info") or {}
-            contract = str(info.get("address") or "").lower()
-            token = tokens.get(contract)
-            if token is None:
-                continue
-            block = int(row.get("block") or 0)
-            transfers.append(
-                IncomingTransfer(
-                    chain=self.chain.key,
-                    asset=token.symbol,
-                    amount=from_base_units(row.get("value") or 0, token.decimals),
-                    tx_hash=str(row.get("transaction_id") or ""),
-                    from_address=str(row.get("from") or "").lower(),
-                    to_address=str(row.get("to") or "").lower(),
-                    block_number=block,
-                    confirmations=max(0, head - block),
-                )
+        await asyncio.sleep(0.35)
+        try:
+            payload = await self.get_json(
+                f"/v1/accounts/{address}/transactions/trc20",
+                params={"only_to": "true", "limit": "200"},
             )
+            now_ms = int(time.time() * 1000)
+            for row in payload.get("data", []) if isinstance(payload, dict) else []:
+                info = row.get("token_info") or {}
+                contract = str(info.get("address") or "").lower()
+                token = tokens.get(contract)
+                if token is None:
+                    continue
+                block = int(row.get("block") or 0)
+                if block > 0:
+                    confirmations = max(0, head - block)
+                else:
+                    ts_ms = int(row.get("block_timestamp") or 0)
+                    confirmations = max(0, (now_ms - ts_ms) // 3000) if ts_ms > 0 else 0
+                transfers.append(
+                    IncomingTransfer(
+                        chain=self.chain.key,
+                        asset=token.symbol,
+                        amount=from_base_units(row.get("value") or 0, token.decimals),
+                        tx_hash=str(row.get("transaction_id") or ""),
+                        from_address=str(row.get("from") or "").lower(),
+                        to_address=str(row.get("to") or "").lower(),
+                        block_number=block,
+                        confirmations=confirmations,
+                    )
+                )
+        except ExternalServiceError as exc:
+            trc20_err = exc
 
-        native = await self.get_json(f"/v1/accounts/{address}/transactions", params={"only_to": "true", "limit": "200"})
-        for row in native.get("data", []) if isinstance(native, dict) else []:
-            raw = (row.get("raw_data") or {}).get("contract") or []
-            if not raw:
-                continue
-            value = (raw[0].get("parameter") or {}).get("value") or {}
-            amount = int(value.get("amount") or 0)
-            if amount <= 0:
-                continue
-            block = int(row.get("blockNumber") or 0)
-            transfers.append(
-                IncomingTransfer(
-                    chain=self.chain.key,
-                    asset=self.chain.native_symbol,
-                    amount=from_base_units(amount, self.chain.native_decimals),
-                    tx_hash=str(row.get("txID") or ""),
-                    from_address=str(value.get("owner_address") or "").lower(),
-                    to_address=str(value.get("to_address") or "").lower(),
-                    block_number=block,
-                    confirmations=max(0, head - block),
-                )
+        await asyncio.sleep(0.35)
+        try:
+            native = await self.get_json(
+                f"/v1/accounts/{address}/transactions", params={"only_to": "true", "limit": "200"}
             )
+            for row in native.get("data", []) if isinstance(native, dict) else []:
+                raw = (row.get("raw_data") or {}).get("contract") or []
+                if not raw:
+                    continue
+                value = (raw[0].get("parameter") or {}).get("value") or {}
+                amount = int(value.get("amount") or 0)
+                if amount <= 0:
+                    continue
+                block = int(row.get("blockNumber") or 0)
+                transfers.append(
+                    IncomingTransfer(
+                        chain=self.chain.key,
+                        asset=self.chain.native_symbol,
+                        amount=from_base_units(amount, self.chain.native_decimals),
+                        tx_hash=str(row.get("txID") or ""),
+                        from_address=str(value.get("owner_address") or "").lower(),
+                        to_address=str(value.get("to_address") or "").lower(),
+                        block_number=block,
+                        confirmations=max(0, head - block),
+                    )
+                )
+        except ExternalServiceError as exc:
+            native_err = exc
+
+        if trc20_err is not None and native_err is not None:
+            raise trc20_err
         return transfers
 
 
