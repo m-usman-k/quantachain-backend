@@ -109,3 +109,48 @@ async def test_admin_env_vars_masks_secrets_and_audits_reveal(
     audit_entry = await db[Collections.AUDIT_LOGS].find_one({"action": "admin.env_secrets_revealed"})
     assert audit_entry is not None
 
+
+async def test_global_search_matches_document_keys_and_key_value_pairs(
+    client, admin_account, user_account, db  # type: ignore[no-untyped-def]
+) -> None:
+    await db[Collections.WALLET_ADDRESSES].insert_one(
+        {
+            "user_id": user_account["user"]["id"],
+            "chain": "tron",
+            "address": "TTestKeySearchAddress9999999999999999",
+            "derivation_index": 77,
+            "created_at": datetime.now(UTC),
+        }
+    )
+
+    # Search by document key name
+    res_key = await client.get(
+        f"{API}/admin/search",
+        params={"q": "derivation_index"},
+        headers=admin_account["headers"],
+    )
+    assert res_key.status_code == 200
+    schema_groups = [g for g in res_key.json()["groups"] if g["key"] == "schema_keys"]
+    assert schema_groups, res_key.json()["groups"]
+    assert any(h["collection"] == Collections.WALLET_ADDRESSES for h in schema_groups[0]["items"])
+
+    # Search by key:value across collections
+    res_kv = await client.get(
+        f"{API}/admin/search",
+        params={"q": "chain:tron"},
+        headers=admin_account["headers"],
+    )
+    assert res_kv.status_code == 200
+    kv_groups = [g for g in res_kv.json()["groups"] if g["key"] == "kv_matches"]
+    assert kv_groups, res_kv.json()["groups"]
+    assert kv_groups[0]["count"] >= 1
+
+    # Dataset explorer also matches document key name
+    res_ds = await client.get(
+        f"{API}/admin/dataset/{Collections.WALLET_ADDRESSES}",
+        params={"q": "derivation_index"},
+        headers=admin_account["headers"],
+    )
+    assert res_ds.status_code == 200
+    assert res_ds.json()["total"] >= 1
+

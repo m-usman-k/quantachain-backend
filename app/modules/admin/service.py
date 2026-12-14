@@ -704,27 +704,32 @@ class AdminService:
         if filter_field and filter_value is not None and filter_field not in self._REDACT_KEYS:
             filters[filter_field] = {"$regex": filter_value, "$options": "i"}
         if q:
-            sample = await col.find_one({})
-            search_fields = [
-                "email",
-                "name",
-                "title",
-                "symbol",
-                "platform",
-                "source_name",
-                "status",
-                "action",
-                "user_email",
-                "legal_full_name",
-            ]
-            if isinstance(sample, dict):
-                candidates = [f for f in search_fields if f in sample and f not in self._REDACT_KEYS]
-                if not candidates:
-                    candidates = [k for k, v in sample.items() if isinstance(v, str) and k not in self._REDACT_KEYS][:6]
+            kv = self._parse_key_value_query(q)
+            if kv is not None:
+                kv_key, kv_val = kv
+                if kv_key not in self._REDACT_KEYS:
+                    filters.update(self._kv_mongo_filter(kv_key, kv_val))
             else:
-                candidates = search_fields
-            if candidates:
-                filters["$or"] = [{f: {"$regex": q, "$options": "i"}} for f in candidates]
+                q_esc = re.escape(q.strip())
+                q_low = q.strip().lower()
+                samples = await col.find({}).limit(5).to_list(length=5)
+                schema_keys: list[str] = []
+                str_fields: list[str] = []
+                for sdoc in samples:
+                    if not isinstance(sdoc, dict):
+                        continue
+                    for k in self._collect_doc_keys(sdoc):
+                        if k not in self._REDACT_KEYS and k not in schema_keys:
+                            schema_keys.append(k)
+                    for k, v in sdoc.items():
+                        if isinstance(v, str) and k not in self._REDACT_KEYS and k not in str_fields:
+                            str_fields.append(k)
+                or_clauses: list[dict[str, Any]] = [{f: {"$regex": q_esc, "$options": "i"}} for f in str_fields[:12]]
+                for sk in schema_keys:
+                    if q_low in sk.lower():
+                        or_clauses.append({sk: {"$exists": True}})
+                if or_clauses:
+                    filters["$or"] = or_clauses
         total = await col.count_documents(filters)
         order = 1 if sort_dir == "asc" else -1
         sort_field = sort_by if (sort_by and sort_by not in self._REDACT_KEYS) else "_id"
@@ -883,6 +888,46 @@ class AdminService:
         )
 
     # --------------------------------------------------------- Global Search
+    @classmethod
+    def _collect_doc_keys(cls, doc: dict[str, Any], prefix: str = "", depth: int = 0) -> list[str]:
+        keys: list[str] = []
+        for k, v in doc.items():
+            if k in cls._REDACT_KEYS:
+                continue
+            full = f"{prefix}.{k}" if prefix else k
+            keys.append(full)
+            if depth < 1 and isinstance(v, dict):
+                keys.extend(cls._collect_doc_keys(v, full, depth + 1))
+        return keys
+
+    @staticmethod
+    def _parse_key_value_query(q: str) -> tuple[str, str] | None:
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_.]*):(.+)$", q.strip())
+        if not m:
+            return None
+        key, val = m.group(1), m.group(2).strip()
+        if key.lower() in ("http", "https", "ftp", "mongodb") or not val:
+            return None
+        return key, val
+
+    @staticmethod
+    def _kv_mongo_filter(key: str, val: str) -> dict[str, Any]:
+        clauses: list[dict[str, Any]] = [{key: {"$regex": re.escape(val), "$options": "i"}}]
+        low = val.lower()
+        if low == "true":
+            clauses.append({key: True})
+        elif low == "false":
+            clauses.append({key: False})
+        else:
+            try:
+                num_f = float(val)
+                clauses.append({key: num_f})
+                if val.isdigit() or (val.startswith("-") and val[1:].isdigit()):
+                    clauses.append({key: int(val)})
+            except ValueError:
+                pass
+        return {"$or": clauses} if len(clauses) > 1 else clauses[0]
+
     @classmethod
     def _match_snippet(cls, doc: dict[str, Any], q_lower: str) -> tuple[str | None, str | None]:
         for key, val in doc.items():
@@ -1643,7 +1688,149 @@ class AdminService:
                 items=hits,
             )
 
+        async def _search_schema_keys() -> AdminSearchGroup | None:
+            if not _wants("schema_keys"):
+                return None
+            try:
+                cursor = await self.db.list_collections()
+                infos = await cursor.to_list(length=None)
+            except Exception:
+                return None
+            kv = self._parse_key_value_query(q_raw)
+            key_needle = kv[0].lower() if kv else q_lower
+
+            async def _inspect_col(info: dict[str, Any]) -> AdminSearchHit | None:
+                cname = str(info.get("name") or "")
+                if not cname or cname.startswith("system."):
+                    return None
+                is_ts = info.get("type") == "timeseries"
+                try:
+                    col = self.db[cname]
+                    sample_limit = 1 if is_ts else 3
+                    samples = await col.find({}).limit(sample_limit).to_list(length=sample_limit)
+                    all_keys: list[str] = []
+                    for sdoc in samples:
+                        if isinstance(sdoc, dict):
+                            for k in self._collect_doc_keys(sdoc):
+                                if k not in all_keys:
+                                    all_keys.append(k)
+                    matched_keys = [k for k in all_keys if key_needle in k.lower()]
+                    name_match = q_lower in cname.lower()
+                    if not name_match and not matched_keys:
+                        return None
+                    doc_count = await col.count_documents({})
+                    sample_san = self._sanitize_doc(samples[0]) if samples else {}
+                    return AdminSearchHit(
+                        id=f"schema:{cname}",
+                        category="schema_keys",
+                        collection=cname,
+                        title=cname,
+                        subtitle=(
+                            f"Matched keys ({len(matched_keys)}): {', '.join(matched_keys[:8])}"
+                            if matched_keys
+                            else f"Collection name match ({len(all_keys)} fields)"
+                        ),
+                        badge="TIMESERIES" if is_ts else f"{doc_count} DOCS",
+                        matched_field="schema_keys",
+                        snippet=", ".join(matched_keys[:10]) if matched_keys else cname,
+                        href=f"/admin/dataset?collection={quote_plus(cname)}&q={url_q}",
+                        timestamp=None,
+                        raw={
+                            "collection": cname,
+                            "count": doc_count,
+                            "is_timeseries": is_ts,
+                            "matched_keys": matched_keys,
+                            "all_keys": all_keys[:40],
+                            "sample": sample_san,
+                        },
+                    )
+                except Exception:
+                    return None
+
+            inspected = await asyncio.gather(*[_inspect_col(i) for i in infos], return_exceptions=True)
+            hits = [h for h in inspected if isinstance(h, AdminSearchHit)]
+            if not hits:
+                return None
+            return AdminSearchGroup(
+                key="schema_keys",
+                label="Document Keys & Collections",
+                count=len(hits),
+                href="/admin/dataset",
+                items=hits[:limit_per_group],
+            )
+
+        async def _search_kv_matches() -> AdminSearchGroup | None:
+            if not _wants("kv_matches"):
+                return None
+            kv = self._parse_key_value_query(q_raw)
+            if kv is None:
+                return None
+            kv_key, kv_val = kv
+            if kv_key in self._REDACT_KEYS:
+                return None
+            try:
+                cursor = await self.db.list_collections()
+                infos = await cursor.to_list(length=None)
+            except Exception:
+                return None
+            cols = [
+                str(i.get("name"))
+                for i in infos
+                if i.get("name") and not str(i.get("name")).startswith("system.") and i.get("type") != "timeseries"
+            ]
+            kv_filt = self._kv_mongo_filter(kv_key, kv_val)
+
+            async def _sweep_kv(cname: str) -> tuple[str, int, list[dict[str, Any]]]:
+                try:
+                    col = self.db[cname]
+                    cnt = await col.count_documents(kv_filt)
+                    if cnt <= 0:
+                        return cname, 0, []
+                    docs = await col.find(kv_filt).sort("_id", DESCENDING).limit(3).to_list(length=3)
+                    return cname, cnt, [self._sanitize_doc(d) for d in docs]
+                except Exception:
+                    return cname, 0, []
+
+            res = await asyncio.gather(*[_sweep_kv(c) for c in sorted(cols)], return_exceptions=True)
+            total = 0
+            hits: list[AdminSearchHit] = []
+            for item in res:
+                if not isinstance(item, tuple):
+                    continue
+                cname, cnt, docs = item
+                if cnt <= 0:
+                    continue
+                total += cnt
+                for d in docs:
+                    title = str(d.get("email") or d.get("title") or d.get("name") or d.get("symbol") or d.get("address") or d.get("_id") or cname)
+                    hits.append(
+                        AdminSearchHit(
+                            id=str(d.get("_id") or title),
+                            category="kv_matches",
+                            collection=cname,
+                            title=title[:140],
+                            subtitle=f"{cname} -> {kv_key}={d.get(kv_key, kv_val)}",
+                            badge=cname.upper(),
+                            matched_field=kv_key,
+                            snippet=str(d.get(kv_key, kv_val))[:160],
+                            href=f"/admin/dataset?collection={quote_plus(cname)}&q={url_q}",
+                            timestamp=self._doc_timestamp(d),
+                            raw=d,
+                        )
+                    )
+            if total == 0:
+                return None
+            return AdminSearchGroup(
+                key="kv_matches",
+                label=f"Key:Value Matches ({kv_key}:{kv_val})",
+                count=total,
+                href="/admin/dataset",
+                items=hits[:limit_per_group],
+            )
+
         raw_groups = await asyncio.gather(
+            _search_schema_keys(),
+            _search_kv_matches(),
             _search_users(),
             _search_kyc(),
             _search_withdrawals(),
