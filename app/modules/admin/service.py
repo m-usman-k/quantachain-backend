@@ -375,6 +375,15 @@ class AdminService:
         await self._record("admin.user_sessions_revoked", resource="user", resource_id=user_id, revoked=revoked)
         return revoked
 
+    async def delete_user(self, user_id: str) -> None:
+        user = await self.users.get_or_raise(user_id)
+        if self.actor and user.id == self.actor.id:
+            raise ValidationFailedError("You cannot delete your own account")
+        await self.refresh_tokens.revoke_all_for_user(user_id)
+        await self.api_keys.delete_many({"user_id": user_id})
+        await self.users.delete(user_id)
+        await self._record("admin.user_deleted", resource="user", resource_id=user_id, email=user.email)
+
     # --------------------------------------------------------------- audit
     @staticmethod
     def audit_filters(

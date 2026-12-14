@@ -170,6 +170,15 @@ async def revoke_sessions(user_id: str, service: Service) -> dict[str, int]:
     return {"revoked": await service.revoke_user_sessions(user_id)}
 
 
+@router.delete(
+    "/users/{user_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Permanently delete a user account",
+)
+async def delete_user(user_id: str, service: Service) -> None:
+    await service.delete_user(user_id)
+
+
 # ------------------------------------------------------------------- audit
 @router.get("/audit-logs", response_model=Page[AuditLogAdminOut], summary="Immutable audit trail")
 async def audit_logs(

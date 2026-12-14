@@ -199,3 +199,21 @@ async def test_logs_providers_and_alerts(client, admin_account) -> None:  # type
     assert test_alert.json()["admins_notified"] >= 1
     inbox = await client.get(f"{API}/notifications", params={"unread_only": True}, headers=headers)
     assert any(n["type"] == "system" for n in inbox.json()["items"])
+
+
+async def test_admin_delete_user_and_self_guard(client, admin_account, user_account) -> None:  # type: ignore[no-untyped-def]
+    headers = admin_account["headers"]
+    admin_id = admin_account["user"]["id"]
+    target_id = user_account["user"]["id"]
+
+    # Self-deletion blocked
+    self_del = await client.delete(f"{API}/admin/users/{admin_id}", headers=headers)
+    assert self_del.status_code == 422
+
+    # Delete target user
+    deleted = await client.delete(f"{API}/admin/users/{target_id}", headers=headers)
+    assert deleted.status_code == 204
+
+    # Re-fetch returns 404
+    missing = await client.get(f"{API}/admin/users/{target_id}", headers=headers)
+    assert missing.status_code == 404
