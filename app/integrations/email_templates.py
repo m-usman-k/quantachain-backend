@@ -178,7 +178,7 @@ def render_base_email(
 
     # Plain-text version
     txt_lines = [
-        f"quantachain [{sev['label']} - {cat_meta['label']}]",
+        f"QuantaChain [{sev['label']} - {cat_meta['label']}]",
         title,
         "=" * min(64, max(24, len(title))),
         "",
@@ -370,7 +370,7 @@ def render_base_email(
                 <tr>
                   <td align="left" style="vertical-align: middle;">
                     <span style="display: inline-block; width: 8px; height: 8px; border-radius: 999px; background-color: #10b981; vertical-align: middle; margin-right: 8px;"></span>
-                    <span style="font-size: 19px; font-weight: 700; color: #f1f5f9; letter-spacing: -0.03em; vertical-align: middle;">quantachain</span>
+                    <span style="font-size: 19px; font-weight: 700; color: #f1f5f9; letter-spacing: -0.03em; vertical-align: middle;">QuantaChain</span>
                   </td>
                   <td align="right" style="vertical-align: middle;">
                     <span style="display: inline-block; padding: 4px 10px; border-radius: 999px; background-color: #171b22; border: 1px solid #232933; color: #8b95a7; font-size: 10px; font-weight: 700; letter-spacing: 0.08em;">{e_env}</span>
